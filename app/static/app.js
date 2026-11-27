@@ -155,18 +155,28 @@ function makeCompRow(row, index) {
   const typeValue = row.type === "ntorus" ? `ntorus:${row.n || 2}` : row.type;
   const options = shapeOptions();
   el.innerHTML = `
-    <select class="comp-type" title="Formtyp">
-      ${options.map((o) => `<option value="${esc(o.value)}" ${o.value === typeValue ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
-    </select>
-    <input class="comp-cmin" type="number" min="0" max="64" step="1" value="${row.count_min}" title="Anzahl min">
-    <input class="comp-cmax" type="number" min="0" max="64" step="1" value="${row.count_max}" title="Anzahl max">
-    <input class="comp-smin" type="number" min="0.05" max="12" step="0.05" value="${row.size_min}" title="Größe min">
-    <input class="comp-smax" type="number" min="0.05" max="12" step="0.05" value="${row.size_max}" title="Größe max">
-    <select class="comp-mode" title="Oberfläche oder Volumen">
-      <option value="surface" ${row.mode === "surface" ? "selected" : ""}>Fläche</option>
-      <option value="volume" ${row.mode === "volume" ? "selected" : ""}>Volumen</option>
-    </select>
-    <button class="row-del" type="button" title="Form entfernen" aria-label="Form entfernen">×</button>
+    <div class="comp-top">
+      <select class="comp-type" title="Formtyp">
+        ${options.map((o) => `<option value="${esc(o.value)}" ${o.value === typeValue ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+      </select>
+      <button class="row-del" type="button" title="Form entfernen" aria-label="Form entfernen">×</button>
+    </div>
+    <div class="comp-fields">
+      <label><span>Anzahl</span><div class="pair">
+        <input class="comp-cmin" type="number" min="0" max="64" step="1" value="${row.count_min}" title="Anzahl min">
+        <input class="comp-cmax" type="number" min="0" max="64" step="1" value="${row.count_max}" title="Anzahl max">
+      </div></label>
+      <label><span>Größe</span><div class="pair">
+        <input class="comp-smin" type="number" min="0.05" max="12" step="0.05" value="${row.size_min}" title="Größe min">
+        <input class="comp-smax" type="number" min="0.05" max="12" step="0.05" value="${row.size_max}" title="Größe max">
+      </div></label>
+      <label><span>Modus</span>
+        <select class="comp-mode" title="Oberfläche oder Volumen">
+          <option value="surface" ${row.mode === "surface" ? "selected" : ""}>Fläche</option>
+          <option value="volume" ${row.mode === "volume" ? "selected" : ""}>Volumen</option>
+        </select>
+      </label>
+    </div>
   `;
   return el;
 }
@@ -175,10 +185,6 @@ function renderComposition() {
   const list = $("#composition-list");
   if (!list || !state.config) return;
   list.innerHTML = "";
-  const header = document.createElement("div");
-  header.className = "comp-header";
-  header.innerHTML = "<span>Typ</span><span>Anz−</span><span>Anz+</span><span>Gr−</span><span>Gr+</span><span>Modus</span><span></span>";
-  list.appendChild(header);
   const rows = state.config.data.composition || [];
   rows.forEach((row, idx) => list.appendChild(makeCompRow(row, idx)));
   updateAutoMixUI();
@@ -461,15 +467,13 @@ function bindControls() {
   });
 
   $("#view-rotate").addEventListener("change", (ev) => {
-    if (viewer) viewer.controls.autoRotate = ev.target.checked;
+    setViewerAutoRotate(ev.target.checked);
   });
   $("#view-grid").addEventListener("change", (ev) => {
-    if (viewer) viewer.grid.visible = ev.target.checked;
+    setViewerGrid(ev.target.checked);
   });
   $("#view-glow").addEventListener("input", (ev) => {
-    if (!viewer) return;
-    viewer.pointScale = toFloat(ev.target.value, 1.25);
-    viewer.material.uniforms.uSize.value = viewer.pointScale;
+    setViewerPointScale(toFloat(ev.target.value, 1.25));
   });
 
   $("#chart-log").addEventListener("click", () => {
@@ -728,7 +732,7 @@ function renderSample(sample, snapshot) {
   updatePredictionOnly(sample);
 
   const n = sample.points.length / 3;
-  $("#viewer-caption").textContent = `${fmtInt(n)} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}`;
+  $("#viewer-caption").textContent = `${fmtInt(n)} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}${viewerFallback ? " · 2D-Projektion" : ""}`;
   $("#foot-sample").textContent = `#${sample.id} · ${fmtInt(n)} P.`;
   $("#sample-title").textContent = `Probe #${sample.id}`;
 
@@ -974,6 +978,169 @@ function drawChart() {
 
 /* ------------------------------------------------------------------- viewer */
 let viewer = null;
+let viewerFallback = false;
+const FALLBACK_SPRITES = new Map();
+
+function pointSprite(hex) {
+  if (FALLBACK_SPRITES.has(hex)) return FALLBACK_SPRITES.get(hex);
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
+  grad.addColorStop(0.24, `rgba(${r},${g},${b},0.72)`);
+  grad.addColorStop(0.6, `rgba(${r},${g},${b},0.16)`);
+  grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  FALLBACK_SPRITES.set(hex, canvas);
+  return canvas;
+}
+
+function initFallbackViewer(container) {
+  viewerFallback = true;
+  container.innerHTML = "";
+  const canvas = document.createElement("canvas");
+  canvas.className = "fallback-canvas";
+  container.appendChild(canvas);
+  const ctx = canvas.getContext("2d");
+  const v = {
+    mode: "2d",
+    canvas, ctx,
+    sample: null,
+    yaw: 0.65,
+    pitch: -0.34,
+    zoom: 1,
+    autoRotate: true,
+    showGrid: true,
+    pointScale: 1.25,
+    sizeScale: 1,
+    flash: 0,
+    lastTime: performance.now(),
+    lastRender: 0,
+    width: 1, height: 1, dpr: 1,
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+    v.width = w; v.height = h; v.dpr = dpr;
+  };
+  resize();
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(container);
+  window.addEventListener("resize", resize);
+
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  canvas.addEventListener("pointerdown", (ev) => {
+    dragging = true;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    try { canvas.setPointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+  });
+  canvas.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    v.yaw += (ev.clientX - lastX) * 0.008;
+    v.pitch = clamp(v.pitch + (ev.clientY - lastY) * 0.008, -1.32, 1.32);
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+  });
+  const stopDrag = () => { dragging = false; };
+  canvas.addEventListener("pointerup", stopDrag);
+  canvas.addEventListener("pointercancel", stopDrag);
+  canvas.addEventListener("pointerleave", stopDrag);
+  canvas.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    v.zoom = clamp(v.zoom * Math.exp(-ev.deltaY * 0.0012), 0.55, 2.8);
+  }, { passive: false });
+
+  v.render = (dt = 0) => {
+    const w = v.width;
+    const h = v.height;
+    ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const cx = w / 2;
+    const cy = h / 2;
+    const base = Math.min(w, h);
+    const cyaw = Math.cos(v.yaw);
+    const syaw = Math.sin(v.yaw);
+    const cp = Math.cos(v.pitch);
+    const sp = Math.sin(v.pitch);
+    const cam = 3.15;
+
+    const transform = (x, y, z, withDepth = false) => {
+      const x1 = x * cyaw - z * syaw;
+      const z1 = x * syaw + z * cyaw;
+      const y1 = y * cp - z1 * sp;
+      const z2 = y * sp + z1 * cp;
+      const persp = 1.0 / Math.max(0.55, cam - z2 * 0.8);
+      const s = base * 0.62 * v.zoom * persp;
+      return withDepth ? [cx + x1 * s, cy - y1 * s, z2, persp] : [cx + x1 * s, cy - y1 * s];
+    };
+
+    if (v.showGrid) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(34,211,238,0.075)";
+      ctx.lineWidth = 1;
+      const y = -1.18;
+      for (let i = -4; i <= 4; i++) {
+        const t = i * 0.3;
+        let a = transform(t, y, -1.2);
+        let b = transform(t, y, 1.2);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+        a = transform(-1.2, y, t);
+        b = transform(1.2, y, t);
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      }
+      ctx.strokeStyle = "rgba(34,211,238,0.12)";
+      ctx.beginPath();
+      for (let i = 0; i <= 96; i++) {
+        const a = (i / 96) * Math.PI * 2;
+        const p = transform(Math.cos(a) * 1.72, -1.18, Math.sin(a) * 1.72);
+        if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const sample = v.sample;
+    if (!sample || !sample.points?.length) return;
+    const n = Math.floor(sample.points.length / 3);
+    const pts = sample.points;
+    const labels = sample.labels || [];
+    const projected = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = transform(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], true);
+      projected[i] = { x: p[0], y: p[1], z: p[2], persp: p[3], lab: labels[i] || 0 };
+    }
+    projected.sort((a, b) => a.z - b.z);
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const scale = v.pointScale * v.sizeScale;
+    for (const p of projected) {
+      const sprite = pointSprite(PALETTE[p.lab % PALETTE.length]);
+      const radius = Math.max(1.1, base * 0.012 * scale * p.persp * (1 + v.flash * 0.4) * 2.0);
+      const alpha = clamp(0.34 + 0.66 * (1 - (p.z + 1.4) / 2.8), 0.18, 1);
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, p.x - radius, p.y - radius, radius * 2, radius * 2);
+    }
+    ctx.restore();
+  };
+
+  viewer = v;
+  if (state.snapshot?.sample) viewerSetSample(state.snapshot.sample);
+}
 
 function initViewer() {
   const container = $("#viewport");
@@ -982,7 +1149,7 @@ function initViewer() {
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
   } catch (err) {
-    container.innerHTML = `<div class="chart-empty">WebGL ist in diesem Browser nicht verfügbar.</div>`;
+    initFallbackViewer(container);
     return;
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -1071,8 +1238,9 @@ function initViewer() {
   scene.add(points);
 
   viewer = {
+    mode: "3d",
     renderer, scene, camera, controls, grid, halo, ring, points, material,
-    geometry, flash: 0, pointScale: 1.25, lastTime: performance.now(),
+    geometry, flash: 0, pointScale: 1.25, sizeScale: 1, lastTime: performance.now(),
   };
 
   const resize = () => {
@@ -1091,9 +1259,34 @@ function initViewer() {
   if (state.snapshot?.sample) viewerSetSample(state.snapshot.sample);
 }
 
+function setViewerAutoRotate(on) {
+  if (!viewer) return;
+  if (viewer.mode === "3d") viewer.controls.autoRotate = on;
+  else viewer.autoRotate = on;
+}
+
+function setViewerGrid(on) {
+  if (!viewer) return;
+  if (viewer.mode === "3d") viewer.grid.visible = on;
+  else viewer.showGrid = on;
+}
+
+function setViewerPointScale(value) {
+  if (!viewer) return;
+  viewer.pointScale = value;
+  if (viewer.mode === "3d") viewer.material.uniforms.uSize.value = value * (viewer.sizeScale || 1);
+}
+
 function viewerSetSample(sample) {
   if (!viewer || !sample || !sample.points?.length) return;
   const count = Math.floor(sample.points.length / 3);
+  const sizeScale = count > 1800 ? 0.72 : count > 900 ? 0.86 : 1;
+  viewer.flash = 1.0;
+  if (viewer.mode === "2d") {
+    viewer.sample = sample;
+    viewer.sizeScale = sizeScale;
+    return;
+  }
   const positions = new Float32Array(sample.points);
   const colors = new Float32Array(count * 3);
   const color = new THREE.Color();
@@ -1111,8 +1304,7 @@ function viewerSetSample(sample) {
   viewer.points.geometry.dispose();
   viewer.points.geometry = geometry;
   viewer.geometry = geometry;
-  viewer.flash = 1.0;
-  const sizeScale = count > 1800 ? 0.72 : count > 900 ? 0.86 : 1;
+  viewer.sizeScale = sizeScale;
   viewer.material.uniforms.uSize.value = viewer.pointScale * sizeScale;
 }
 
@@ -1211,12 +1403,20 @@ function loop(now) {
     const dt = Math.min(0.05, (now - viewer.lastTime) / 1000);
     viewer.lastTime = now;
     viewer.flash = Math.max(0, viewer.flash - dt * 3.2);
-    viewer.material.uniforms.uFlash.value = viewer.flash;
-    viewer.controls.update();
-    viewer.halo.rotation.y += dt * 0.035;
-    viewer.halo.rotation.x = Math.sin(now * 0.00013) * 0.12;
-    viewer.ring.material.opacity = 0.18 + Math.sin(now * 0.0011) * 0.06;
-    viewer.renderer.render(viewer.scene, viewer.camera);
+    if (viewer.mode === "3d") {
+      viewer.material.uniforms.uFlash.value = viewer.flash;
+      viewer.controls.update();
+      viewer.halo.rotation.y += dt * 0.035;
+      viewer.halo.rotation.x = Math.sin(now * 0.00013) * 0.12;
+      viewer.ring.material.opacity = 0.18 + Math.sin(now * 0.0011) * 0.06;
+      viewer.renderer.render(viewer.scene, viewer.camera);
+    } else {
+      if (viewer.autoRotate) viewer.yaw += dt * 0.33;
+      if (now - viewer.lastRender > 30) {
+        viewer.lastRender = now;
+        viewer.render(dt);
+      }
+    }
   }
   if (state.chartDirty) {
     state.chartDirty = false;

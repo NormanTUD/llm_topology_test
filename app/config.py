@@ -70,6 +70,8 @@ class DataConfig(BaseModel):
 class NetConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    encoder: Literal["deepsets", "flatten"] = "deepsets"
+    encoder_width: int = Field(64, ge=8, le=512)
     arch_mode: Literal["range", "manual"] = "range"
     layers_min: int = Field(2, ge=0, le=6)
     layers_max: int = Field(3, ge=0, le=6)

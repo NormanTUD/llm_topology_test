@@ -1,8 +1,13 @@
-"""Tiny dense-MLP trainer with a PyTorch backend and a NumPy fallback.
+"""Dense topology models with a PyTorch backend and a NumPy fallback.
 
-PyTorch is used whenever it is importable (recommended, glibc wheels).  On
-musl/Alpine, where no PyTorch wheels exist, the NumPy backend keeps the app
-fully functional.  Both expose the same duck-typed interface.
+Two input encoders are available:
+
+* ``deepsets`` - a shared dense per-point encoder followed by mean+max pooling
+  and a configurable dense head.  Permutation invariant, ideal for point clouds.
+* ``flatten``  - the classic dense MLP over all ``N*3`` coordinates.
+
+PyTorch is used whenever it is importable.  On musl/Alpine, where no wheels
+exist, the NumPy autograd implementation keeps everything functional.
 """
 
 from __future__ import annotations
@@ -13,14 +18,14 @@ from typing import Any
 
 import numpy as np
 
-try:  # pragma: no cover - depends on platform
+try:  # pragma: no cover - platform dependent
     import torch
     from torch import nn as _torch_nn
 
     torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
     TORCH_AVAILABLE = True
     BACKEND_NAME = "PyTorch · CPU"
-except Exception:  # pragma: no cover - depends on platform
+except Exception:  # pragma: no cover - platform dependent
     torch = None  # type: ignore[assignment]
     _torch_nn = None  # type: ignore[assignment]
     TORCH_AVAILABLE = False
@@ -33,7 +38,7 @@ def estimate_params(widths: list[int]) -> int:
 
 def sample_architecture(
     net_cfg: Any, input_dim: int, output_dim: int, rng: np.random.Generator
-) -> list[int]:
+) -> dict[str, Any]:
     if net_cfg.arch_mode == "manual":
         hidden = [int(w) for w in net_cfg.manual_widths]
     else:
@@ -42,10 +47,23 @@ def sample_architecture(
             int(rng.integers(net_cfg.width_min, net_cfg.width_max + 1))
             for _ in range(n_layers)
         ]
-    return [int(input_dim), *hidden, int(output_dim)]
+    mode = str(getattr(net_cfg, "encoder", "deepsets"))
+    encoder_width = int(getattr(net_cfg, "encoder_width", 64))
+    n_points = max(1, int(input_dim) // 3)
+    if mode == "deepsets":
+        widths = [2 * encoder_width, *hidden, int(output_dim)]
+    else:
+        widths = [int(input_dim), *hidden, int(output_dim)]
+    return {
+        "mode": mode,
+        "widths": [int(w) for w in widths],
+        "encoder_width": encoder_width,
+        "n_points": n_points,
+    }
 
 
-def _numpy_activation(name: str, x: np.ndarray) -> np.ndarray:
+# --------------------------------------------------------------------- numpy
+def _act(name: str, x: np.ndarray) -> np.ndarray:
     if name == "relu":
         return np.maximum(x, 0.0)
     if name == "leaky_relu":
@@ -64,7 +82,7 @@ def _numpy_activation(name: str, x: np.ndarray) -> np.ndarray:
     return np.maximum(x, 0.0)
 
 
-def _numpy_activation_grad(name: str, x: np.ndarray, y: np.ndarray | None = None) -> np.ndarray:
+def _act_grad(name: str, x: np.ndarray) -> np.ndarray:
     if name == "relu":
         return (x > 0.0).astype(np.float32)
     if name == "leaky_relu":
@@ -91,7 +109,7 @@ def _numpy_activation_grad(name: str, x: np.ndarray, y: np.ndarray | None = None
     return (x > 0.0).astype(np.float32)
 
 
-def _numpy_loss(pred: np.ndarray, target: np.ndarray, kind: str) -> tuple[float, np.ndarray]:
+def _loss(pred: np.ndarray, target: np.ndarray, kind: str) -> tuple[float, np.ndarray]:
     diff = pred - target
     if kind == "huber":
         delta = 1.0
@@ -104,121 +122,237 @@ def _numpy_loss(pred: np.ndarray, target: np.ndarray, kind: str) -> tuple[float,
     return loss, grad
 
 
-class NumpyModel:
+def _clip_grads(grads: list[np.ndarray], clip: float) -> None:
+    if not clip or clip <= 0:
+        return
+    norm = math.sqrt(sum(float(np.sum(g * g)) for g in grads))
+    if norm > clip:
+        scale = clip / (norm + 1e-12)
+        for idx in range(len(grads)):
+            grads[idx] = grads[idx] * scale
+
+
+def _update(
+    params: list[np.ndarray],
+    grads: list[np.ndarray],
+    m: list[np.ndarray],
+    v: list[np.ndarray],
+    t: int,
+    optimizer: str,
+    lr: float,
+    weight_decay: float,
+) -> None:
+    beta1, beta2, eps = 0.9, 0.999, 1e-8
+    for p, g, mm, vv in zip(params, grads, m, v):
+        if optimizer in ("adam", "adamw"):
+            mm *= beta1
+            mm += (1.0 - beta1) * g
+            vv *= beta2
+            vv += (1.0 - beta2) * g * g
+            mhat = mm / (1.0 - beta1 ** t)
+            vhat = vv / (1.0 - beta2 ** t)
+            p -= lr * mhat / (np.sqrt(vhat) + eps)
+            if weight_decay:
+                p -= lr * weight_decay * p
+        else:
+            if weight_decay:
+                g = g + weight_decay * p
+            p -= lr * g
+
+
+class _NumpyBase:
     backend = "numpy"
 
-    def __init__(self, widths: list[int], activation: str, seed: int):
-        self.widths = [int(w) for w in widths]
+    def __init__(self, activation: str):
         self.activation = activation
-        self.rng = np.random.default_rng(seed)
-        self.params: list[list[np.ndarray]] = []
-        scale_kind = 2.0 if activation in ("relu", "leaky_relu", "gelu", "silu") else 1.0
-        for fan_in, fan_out in zip(self.widths[:-1], self.widths[1:]):
-            bound = math.sqrt(scale_kind / max(1, fan_in))
-            w = self.rng.normal(0.0, bound, size=(fan_in, fan_out)).astype(np.float32)
-            b = np.zeros(fan_out, dtype=np.float32)
-            self.params.append([w, b])
         self.optimizer = "adam"
         self.lr = 1e-3
         self.weight_decay = 0.0
         self.t = 0
-        self.m = [[np.zeros_like(w), np.zeros_like(b)] for w, b in self.params]
-        self.v = [[np.zeros_like(w), np.zeros_like(b)] for w, b in self.params]
-
-    @property
-    def num_params(self) -> int:
-        return int(sum(w.size + b.size for w, b in self.params))
 
     def set_optimizer(self, name: str) -> None:
         if name != self.optimizer:
             self.optimizer = name
-            self.t = 0
-            self.m = [[np.zeros_like(w), np.zeros_like(b)] for w, b in self.params]
-            self.v = [[np.zeros_like(w), np.zeros_like(b)] for w, b in self.params]
+            self._reset_opt()
 
     def set_train_params(self, lr: float, weight_decay: float) -> None:
         self.lr = float(lr)
         self.weight_decay = float(weight_decay)
 
-    def _forward(self, x: np.ndarray) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
+    def _init_opt(self) -> None:
+        self.m = [np.zeros_like(p) for p in self.params]
+        self.v = [np.zeros_like(p) for p in self.params]
+
+    def _reset_opt(self) -> None:
+        self.t = 0
+        self._init_opt()
+
+    def _apply(self, grads: list[np.ndarray], grad_clip: float) -> None:
+        _clip_grads(grads, grad_clip)
+        self.t += 1
+        _update(self.params, grads, self.m, self.v, self.t, self.optimizer, self.lr, self.weight_decay)
+
+
+class NumpyFlat(_NumpyBase):
+    def __init__(self, widths: list[int], activation: str, seed: int):
+        super().__init__(activation)
+        self.mode = "flatten"
+        self.widths = [int(w) for w in widths]
+        self.n_points = -1
+        self.encoder_width = 0
+        rng = np.random.default_rng(seed)
+        self.params: list[np.ndarray] = []
+        scale_kind = 2.0 if activation in ("relu", "leaky_relu", "gelu", "silu") else 1.0
+        for fan_in, fan_out in zip(self.widths[:-1], self.widths[1:]):
+            bound = math.sqrt(scale_kind / max(1, fan_in))
+            self.params.append(rng.normal(0.0, bound, size=(fan_in, fan_out)).astype(np.float32))
+            self.params.append(np.zeros(fan_out, dtype=np.float32))
+        self._init_opt()
+
+    @property
+    def num_params(self) -> int:
+        return int(sum(p.size for p in self.params))
+
+    def _forward(self, x: np.ndarray):
         acts = [x]
         pres: list[np.ndarray] = []
         a = x
-        last = len(self.params) - 1
-        for idx, (w, b) in enumerate(self.params):
+        n_layers = len(self.params) // 2
+        for idx in range(n_layers):
+            w = self.params[idx * 2]
+            b = self.params[idx * 2 + 1]
             z = a @ w + b
             pres.append(z)
-            a = z if idx == last else _numpy_activation(self.activation, z)
+            a = z if idx == n_layers - 1 else _act(self.activation, z)
             acts.append(a)
         return a, pres, acts
 
     def predict(self, x: np.ndarray) -> np.ndarray:
-        out, _, _ = self._forward(np.asarray(x, dtype=np.float32))
-        return out
+        return self._forward(np.asarray(x, dtype=np.float32))[0]
 
     def eval_loss(self, x: np.ndarray, y: np.ndarray, kind: str) -> float:
-        pred = self.predict(x)
-        loss, _ = _numpy_loss(pred, np.asarray(y, dtype=np.float32), kind)
+        loss, _ = _loss(self.predict(x), np.asarray(y, dtype=np.float32), kind)
         return loss
 
-    def train_batch(
-        self,
-        x: np.ndarray,
-        y: np.ndarray,
-        loss_kind: str,
-        grad_clip: float,
-    ) -> float:
+    def train_batch(self, x: np.ndarray, y: np.ndarray, loss_kind: str, grad_clip: float) -> float:
         x = np.asarray(x, dtype=np.float32)
         y = np.asarray(y, dtype=np.float32)
         pred, pres, acts = self._forward(x)
-        loss, dA = _numpy_loss(pred, y, loss_kind)
-
-        grads: list[list[np.ndarray]] = []
+        loss, dA = _loss(pred, y, loss_kind)
+        n_layers = len(self.params) // 2
+        grads: list[np.ndarray] = [np.zeros(1)] * (n_layers * 2)
         dZ = dA
-        for idx in range(len(self.params) - 1, -1, -1):
-            w, _b = self.params[idx]
+        for idx in range(n_layers - 1, -1, -1):
+            w = self.params[idx * 2]
             dW = acts[idx].T @ dZ
             db = dZ.sum(axis=0)
-            grads.append([dW.astype(np.float32), db.astype(np.float32)])
+            grads[idx * 2] = dW.astype(np.float32)
+            grads[idx * 2 + 1] = db.astype(np.float32)
             if idx > 0:
-                dA_prev = dZ @ w.T
-                dZ = dA_prev * _numpy_activation_grad(self.activation, pres[idx - 1])
-        grads.reverse()
-
-        if grad_clip and grad_clip > 0:
-            norm = math.sqrt(sum(float(np.sum(g * g)) for pair in grads for g in pair))
-            if norm > grad_clip:
-                scale = grad_clip / (norm + 1e-12)
-                for pair in grads:
-                    for g in pair:
-                        g *= scale
-
-        self.t += 1
-        beta1, beta2, eps = 0.9, 0.999, 1e-8
-        for param, grad, m_pair, v_pair in zip(self.params, grads, self.m, self.v):
-            for p, g, m, v in zip(param, grad, m_pair, v_pair):
-                if self.optimizer in ("adam", "adamw"):
-                    m *= beta1
-                    m += (1.0 - beta1) * g
-                    v *= beta2
-                    v += (1.0 - beta2) * g * g
-                    mhat = m / (1.0 - beta1 ** self.t)
-                    vhat = v / (1.0 - beta2 ** self.t)
-                    p -= self.lr * mhat / (np.sqrt(vhat) + eps)
-                    if self.optimizer == "adamw" and self.weight_decay:
-                        p -= self.lr * self.weight_decay * p
-                    elif self.optimizer == "adam" and self.weight_decay:
-                        p -= self.lr * self.weight_decay * p
-                else:
-                    if self.weight_decay:
-                        g = g + self.weight_decay * p
-                    p -= self.lr * g
+                dZ = (dZ @ w.T) * _act_grad(self.activation, pres[idx - 1])
+        self._apply(grads, grad_clip)
         return loss
 
 
+class NumpyDeepSets(_NumpyBase):
+    def __init__(self, widths: list[int], activation: str, seed: int, encoder_width: int, n_points: int):
+        super().__init__(activation)
+        self.mode = "deepsets"
+        self.widths = [int(w) for w in widths]
+        self.encoder_width = int(encoder_width)
+        self.n_points = int(n_points)
+        rng = np.random.default_rng(seed)
+        scale_kind = 2.0 if activation in ("relu", "leaky_relu", "gelu", "silu") else 1.0
+
+        def init(fan_in: int, fan_out: int, k: float = scale_kind):
+            bound = math.sqrt(k / max(1, fan_in))
+            return rng.normal(0.0, bound, size=(fan_in, fan_out)).astype(np.float32), np.zeros(fan_out, dtype=np.float32)
+
+        self.w1, self.b1 = init(3, self.encoder_width)
+        self.w2, self.b2 = init(self.encoder_width, self.encoder_width)
+        self.head: list[tuple[np.ndarray, np.ndarray]] = []
+        for fan_in, fan_out in zip(self.widths[:-1], self.widths[1:]):
+            self.head.append(init(fan_in, fan_out, 2.0 if fan_out > 3 else 1.0))
+        self.params = [self.w1, self.b1, self.w2, self.b2] + [p for pair in self.head for p in pair]
+        self._init_opt()
+
+    @property
+    def num_params(self) -> int:
+        return int(sum(p.size for p in self.params))
+
+    def _forward(self, x: np.ndarray):
+        if x.ndim == 2:
+            x = x.reshape(-1, self.n_points, 3)
+        z1 = x @ self.w1 + self.b1
+        h1 = _act(self.activation, z1)
+        z2 = h1 @ self.w2 + self.b2
+        h2 = _act(self.activation, z2)
+        mean = h2.mean(axis=1)
+        maxv = h2.max(axis=1)
+        argmax = h2.argmax(axis=1)
+        pooled = np.concatenate([mean, maxv], axis=1)
+        acts = [pooled]
+        pres: list[np.ndarray] = []
+        a = pooled
+        n_head = len(self.head)
+        for idx, (w, b) in enumerate(self.head):
+            z = a @ w + b
+            pres.append(z)
+            a = z if idx == n_head - 1 else _act(self.activation, z)
+            acts.append(a)
+        return a, (x, z1, h1, z2, h2, argmax, pooled, acts, pres)
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        return self._forward(np.asarray(x, dtype=np.float32))[0]
+
+    def eval_loss(self, x: np.ndarray, y: np.ndarray, kind: str) -> float:
+        loss, _ = _loss(self.predict(x), np.asarray(y, dtype=np.float32), kind)
+        return loss
+
+    def train_batch(self, x: np.ndarray, y: np.ndarray, loss_kind: str, grad_clip: float) -> float:
+        x = np.asarray(x, dtype=np.float32)
+        y = np.asarray(y, dtype=np.float32)
+        pred, (x0, z1, h1, z2, h2, argmax, pooled, acts, pres) = self._forward(x)
+        loss, dA = _loss(pred, y, loss_kind)
+        n_head = len(self.head)
+        head_grads: list[tuple[np.ndarray, np.ndarray]] = []
+        dZ = dA
+        for idx in range(n_head - 1, -1, -1):
+            w, _b = self.head[idx]
+            dW = acts[idx].T @ dZ
+            db = dZ.sum(axis=0)
+            head_grads.append((dW.astype(np.float32), db.astype(np.float32)))
+            if idx > 0:
+                dZ = (dZ @ w.T) * _act_grad(self.activation, pres[idx - 1])
+        head_grads.reverse()
+
+        d_pool = dZ @ self.head[0][0].T
+        enc = self.encoder_width
+        batch, n_pts, _ = h2.shape
+        d_mean = d_pool[:, :enc] / n_pts
+        d_max = d_pool[:, enc:]
+        dh2 = np.broadcast_to(d_mean[:, None, :], (batch, n_pts, enc)).copy()
+        bi_idx = np.arange(batch)[:, None]
+        feat_idx = np.arange(enc)[None, :]
+        dh2[bi_idx, argmax, feat_idx] += d_max
+        dZ2 = dh2 * _act_grad(self.activation, z2)
+        dW2 = h1.reshape(-1, enc).T @ dZ2.reshape(-1, enc)
+        db2 = dZ2.sum(axis=(0, 1))
+        dZ1 = (dZ2 @ self.w2.T) * _act_grad(self.activation, z1)
+        dW1 = x0.reshape(-1, 3).T @ dZ1.reshape(-1, enc)
+        db1 = dZ1.sum(axis=(0, 1))
+        grads = [dW1.astype(np.float32), db1.astype(np.float32),
+                 dW2.astype(np.float32), db2.astype(np.float32)]
+        for dW, db in head_grads:
+            grads.extend([dW, db])
+        self._apply(grads, grad_clip)
+        return loss
+
+
+# ------------------------------------------------------------------- pytorch
 if TORCH_AVAILABLE:  # pragma: no branch
 
-    def _torch_activate(x: "torch.Tensor", name: str) -> "torch.Tensor":
+    def _torch_act(x: "torch.Tensor", name: str) -> "torch.Tensor":
         if name == "relu":
             return torch.relu(x)
         if name == "leaky_relu":
@@ -235,7 +369,7 @@ if TORCH_AVAILABLE:  # pragma: no branch
             return torch.nn.functional.gelu(x)
         return torch.relu(x)
 
-    class _TorchMLP(_torch_nn.Module):
+    class _TorchFlat(_torch_nn.Module):
         def __init__(self, widths: list[int], activation: str):
             super().__init__()
             self.activation = activation
@@ -248,17 +382,44 @@ if TORCH_AVAILABLE:  # pragma: no branch
             for idx, layer in enumerate(self.layers):
                 x = layer(x)
                 if idx != last:
-                    x = _torch_activate(x, self.activation)
+                    x = _torch_act(x, self.activation)
             return x
+
+    class _TorchDeepSets(_torch_nn.Module):
+        def __init__(self, widths: list[int], activation: str, encoder_width: int):
+            super().__init__()
+            self.activation = activation
+            self.enc1 = _torch_nn.Linear(3, encoder_width)
+            self.enc2 = _torch_nn.Linear(encoder_width, encoder_width)
+            self.head = _torch_nn.ModuleList(
+                [_torch_nn.Linear(widths[i], widths[i + 1]) for i in range(len(widths) - 1)]
+            )
+
+        def forward(self, x: "torch.Tensor") -> "torch.Tensor":
+            x = _torch_act(self.enc1(x), self.activation)
+            x = _torch_act(self.enc2(x), self.activation)
+            pooled = torch.cat([x.mean(dim=1), x.max(dim=1).values], dim=1)
+            last = len(self.head) - 1
+            for idx, layer in enumerate(self.head):
+                pooled = layer(pooled)
+                if idx != last:
+                    pooled = _torch_act(pooled, self.activation)
+            return pooled
 
     class TorchModel:
         backend = "torch"
 
-        def __init__(self, widths: list[int], activation: str, seed: int):
+        def __init__(self, arch: dict[str, Any], activation: str, seed: int):
             torch.manual_seed(seed)
-            self.widths = [int(w) for w in widths]
+            self.mode = arch["mode"]
+            self.widths = [int(w) for w in arch["widths"]]
+            self.encoder_width = int(arch.get("encoder_width", 0))
+            self.n_points = int(arch.get("n_points", 0))
             self.activation = activation
-            self.model = _TorchMLP(self.widths, activation)
+            if self.mode == "deepsets":
+                self.model = _TorchDeepSets(self.widths, activation, self.encoder_width)
+            else:
+                self.model = _TorchFlat(self.widths, activation)
             self.optimizer_name = "adam"
             self.lr = 1e-3
             self.weight_decay = 0.0
@@ -287,26 +448,29 @@ if TORCH_AVAILABLE:  # pragma: no branch
                 group["lr"] = self.lr
                 group["weight_decay"] = self.weight_decay
 
+        def _prepare(self, x: np.ndarray) -> "torch.Tensor":
+            tensor = torch.from_numpy(np.asarray(x, dtype=np.float32))
+            if self.mode == "deepsets":
+                tensor = tensor.view(-1, self.n_points, 3)
+            return tensor
+
         def predict(self, x: np.ndarray) -> np.ndarray:
             self.model.eval()
             with torch.no_grad():
-                tensor = torch.from_numpy(np.asarray(x, dtype=np.float32))
-                return self.model(tensor).cpu().numpy()
+                return self.model(self._prepare(x)).cpu().numpy()
 
         def eval_loss(self, x: np.ndarray, y: np.ndarray, kind: str) -> float:
             self.model.eval()
             with torch.no_grad():
-                xb = torch.from_numpy(np.asarray(x, dtype=np.float32))
+                xb = self._prepare(x)
                 yb = torch.from_numpy(np.asarray(y, dtype=np.float32))
                 pred = self.model(xb)
                 loss_fn = _torch_nn.SmoothL1Loss() if kind == "huber" else _torch_nn.MSELoss()
                 return float(loss_fn(pred, yb).item())
 
-        def train_batch(
-            self, x: np.ndarray, y: np.ndarray, loss_kind: str, grad_clip: float
-        ) -> float:
+        def train_batch(self, x: np.ndarray, y: np.ndarray, loss_kind: str, grad_clip: float) -> float:
             self.model.train()
-            xb = torch.from_numpy(np.asarray(x, dtype=np.float32))
+            xb = self._prepare(x)
             yb = torch.from_numpy(np.asarray(y, dtype=np.float32))
             self.optimizer.zero_grad(set_to_none=True)
             pred = self.model(xb)
@@ -319,7 +483,15 @@ if TORCH_AVAILABLE:  # pragma: no branch
             return float(loss.item())
 
 
-def make_model(widths: list[int], activation: str, seed: int) -> Any:
+def make_model(arch: dict[str, Any], activation: str, seed: int) -> Any:
     if TORCH_AVAILABLE:
-        return TorchModel(widths, activation, seed)
-    return NumpyModel(widths, activation, seed)
+        return TorchModel(arch, activation, seed)
+    if arch["mode"] == "deepsets":
+        return NumpyDeepSets(
+            arch["widths"],
+            activation,
+            seed,
+            int(arch["encoder_width"]),
+            int(arch["n_points"]),
+        )
+    return NumpyFlat(arch["widths"], activation, seed)

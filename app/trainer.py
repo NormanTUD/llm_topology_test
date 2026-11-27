@@ -199,14 +199,17 @@ class TrainingSession:
     def _build_model_locked(self) -> None:
         cfg = self.config
         rng = np.random.default_rng((cfg.data.seed + 0x5EED) & 0x7FFFFFFF)
-        widths = sample_architecture(cfg.net, cfg.input_dim, cfg.output_dim, rng)
+        arch_spec = sample_architecture(cfg.net, cfg.input_dim, cfg.output_dim, rng)
         seed = int(rng.integers(0, 2**31 - 1))
-        model = make_model(widths, cfg.net.activation, seed)
+        model = make_model(arch_spec, cfg.net.activation, seed)
         model.set_optimizer(cfg.train.optimizer)
         model.set_train_params(cfg.train.lr, cfg.train.weight_decay)
         self.model = model
         self.arch = {
-            "widths": [int(w) for w in widths],
+            "mode": arch_spec["mode"],
+            "widths": [int(w) for w in arch_spec["widths"]],
+            "encoder_width": int(arch_spec["encoder_width"]),
+            "n_points": int(arch_spec["n_points"]),
             "activation": cfg.net.activation,
             "params": int(model.num_params),
             "backend": "PyTorch" if TORCH_AVAILABLE else "NumPy",
