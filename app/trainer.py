@@ -338,6 +338,10 @@ class TrainingSession:
             ):
                 return
             loss = self.model.train_batch(x, y, cfg.train.loss, cfg.train.grad_clip)
+            if not np.isfinite(loss):
+                raise RuntimeError(
+                    "Loss ist nicht endlich (NaN/Inf). Learning Rate senken oder Reset."
+                )
             self.step += 1
             self.train_loss = float(loss)
             self._sample = sample
@@ -393,7 +397,7 @@ class TrainingSession:
         pred = self._sample_pred
         pred_list = None
         rounded_list = None
-        if pred is not None and not self.needs_restart:
+        if pred is not None and not self.needs_restart and np.all(np.isfinite(pred)):
             pred_list = [round(float(v), 4) for v in pred]
             rounded_list = [int(max(0.0, np.floor(float(v) + 0.5))) for v in pred]
         return {
@@ -411,7 +415,7 @@ class TrainingSession:
         with self._lock:
             if self.running:
                 status = "running"
-            elif self.model is not None:
+            elif self.model is not None and self.step > 0:
                 status = "paused"
             else:
                 status = "idle"
