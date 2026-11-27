@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / ".venv"
 LOG = ROOT / ".bootstrap.log"
+REQUIREMENTS = ROOT / "requirements.txt"
 MARK = "TOPOLAB_BOOTSTRAPPED"
 TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 
@@ -148,7 +149,23 @@ def _bootstrap() -> None:
         raise SystemExit("[topo-lab] venv konnte nicht erstellt werden.")
 
     _log("Synchronisiere Abhängigkeiten ...")
-    _run([uv, "pip", "install", "--no-config", "--python", str(python), "-e", str(ROOT)])
+    if REQUIREMENTS.exists():
+        # Install runtime deps only. This avoids building a local project and
+        # therefore avoids parsing unrelated parent pyproject.toml files.
+        _run(
+            [
+                uv,
+                "pip",
+                "install",
+                "--no-config",
+                "--python",
+                str(python),
+                "-r",
+                str(REQUIREMENTS),
+            ]
+        )
+    else:
+        _run([uv, "pip", "install", "--no-config", "--python", str(python), "-e", str(ROOT)])
 
     torch_marker = VENV / ".musl_no_torch"
     if _is_musl():

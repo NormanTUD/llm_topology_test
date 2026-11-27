@@ -19,14 +19,15 @@ Beim ersten Start passiert automatisch:
 
 1. `uv` wird gefunden (oder lokal installiert).
 2. Eine Python-3.12-Umgebung wird in `.venv/` erstellt.
-3. Abhängigkeiten werden installiert; zusätzlich wird ein CPU-PyTorch-Wheel
-   versucht.
+3. Laufzeit-Abhängigkeiten werden aus `requirements.txt` installiert (kein
+   lokales Paket-Build nötig); zusätzlich wird ein CPU-PyTorch-Wheel versucht.
 4. Der Prozess re-executed sich unsichtbar in die verwaltete Umgebung und
    startet den Server auf <http://127.0.0.1:8000>.
 
 Falls bereits eine unvollständige `.venv` herumliegt, wird sie automatisch
-ersetzt. `uv` läuft mit `--no-project`/`--no-config`, damit fremde
-Parent-`pyproject.toml`-Dateien den Start nicht blockieren.
+ersetzt. `uv` läuft mit `--no-project`/`--no-config`, und die App wird aus dem
+Quellverzeichnis gestartet; fremde oder kaputte Parent-`pyproject.toml`-Dateien
+blockieren den Start dadurch nicht.
 
 Nützliche Flags:
 
@@ -103,6 +104,7 @@ Ohne PyTorch startet die App automatisch mit dem NumPy-Backend.
 
 ```
 run.py              Bootstrap (uv), Self-Re-Exec, Serverstart
+requirements.txt    Laufzeit-Abhängigkeiten (uv pip install -r)
 app/config.py       Pydantic-Konfiguration & Validierung
 app/shapes.py       parametrische Formen, Sampling, exakte Betti-Zahlen
 app/nn.py           DeepSets/Flach, PyTorch- und NumPy-Backend, Adam/AdamW/SGD
