@@ -109,8 +109,9 @@ const STARTUP_STEPS = ["model", "dataset", "val", "train"];
 
 function showStartup(key, text) {
   const overlay = $("#startup-overlay");
-  if (!overlay) return;
+  if (!overlay || state.startupFinal) return;
   overlay.classList.add("show");
+  state.startupVisible = true;
   $("#startup-stage").textContent = text || "Wird vorbereitet …";
   const activeIndex = STARTUP_STEPS.indexOf(key);
   $$("#startup-overlay .startup-steps span").forEach((el, index) => {
@@ -119,15 +120,29 @@ function showStartup(key, text) {
   });
 }
 
+function beginStartup(key, text) {
+  state.startupFinal = false;
+  state.startupVisible = false;
+  state.startupToken += 1;
+  state.startupBegan = performance.now();
+  showStartup(key, text);
+}
+
 function hideStartup() {
   const overlay = $("#startup-overlay");
   if (overlay) overlay.classList.remove("show");
+  state.startupVisible = false;
   state.startupFromServer = false;
 }
 
-function finishStartup(startedAt, minimum = 550) {
-  const remaining = Math.max(0, minimum - (performance.now() - startedAt));
-  window.setTimeout(hideStartup, remaining);
+function finishStartup(startedAt, minimum = 650) {
+  state.startupFinal = true;
+  const token = state.startupToken;
+  const began = startedAt || state.startupBegan || performance.now();
+  const remaining = Math.max(0, minimum - (performance.now() - began));
+  window.setTimeout(() => {
+    if (state.startupToken === token) hideStartup();
+  }, remaining);
 }
 
 async function api(path, body) {
@@ -178,6 +193,10 @@ const state = {
   activePreset: null,
   lastMiniDraw: 0,
   startupFromServer: false,
+  startupFinal: true,
+  startupVisible: false,
+  startupBegan: 0,
+  startupToken: 0,
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -480,7 +499,7 @@ async function applyPreset(id) {
   hydrateForm();
   buildPresets();
   const startupBegan = performance.now();
-  showStartup("model", `Datenset „${preset.label}“ wird geladen …`);
+  beginStartup("model", `Datenset „${preset.label}“ wird geladen …`);
   try {
     await saveConfig(cfg);
     state.history = [];
@@ -489,6 +508,7 @@ async function applyPreset(id) {
     state.focusSlot = null;
     const reset = await api("/api/session/reset", {});
     applySnapshot(reset);
+    beginStartup("model", "Training wird gestartet …");
     const started = await api("/api/session/start", {});
     applySnapshot(started);
     toast(`Datenset „${preset.label}“ geladen · Training läuft`);
@@ -528,7 +548,7 @@ async function saveModel() {
 
 async function loadModelFile(file) {
   const startupBegan = performance.now();
-  showStartup("model", "Modell und Datensatz werden geladen …");
+  beginStartup("model", "Modell und Datensatz werden geladen …");
   try {
     const buffer = await file.arrayBuffer();
     const res = await fetch("/api/model/import", {
@@ -569,7 +589,7 @@ function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
     const running = state.snapshot?.running;
     const startupBegan = performance.now();
-    if (!running) showStartup("model", "Training wird vorbereitet …");
+    if (!running) beginStartup("model", "Training wird vorbereitet …");
     try {
       const res = await api(running ? "/api/session/pause" : "/api/session/start", {});
       applySnapshot(res);
@@ -582,7 +602,7 @@ function bindControls() {
 
   $("#btn-reset").addEventListener("click", async () => {
     const startupBegan = performance.now();
-    showStartup("model", "Modell und Datensatz werden neu erzeugt …");
+    beginStartup("model", "Modell und Datensatz werden neu erzeugt …");
     try {
       const res = await api("/api/session/reset", {});
       state.history = [];
@@ -834,6 +854,8 @@ function applySnapshot(snapshot, opts = {}) {
       snapshot.stage_key || "model",
       snapshot.stage || "Training wird vorbereitet …",
     );
+  } else if (snapshot.startup_finished) {
+    finishStartup(state.startupBegan);
   }
 
   renderStatus(snapshot);

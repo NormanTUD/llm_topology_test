@@ -59,6 +59,7 @@ class TrainingSession:
         )
         self._sample_pred: np.ndarray | None = None
         self._starting = False
+        self._startup_finished = False
         self._stage_key: str | None = None
         self._stage: str | None = None
         self._dataset_samples: list[dict[str, Any]] = []
@@ -404,12 +405,14 @@ class TrainingSession:
     # --------------------------------------------------------------- startup
     def _startup(self, key: str, text: str) -> None:
         self._starting = True
+        self._startup_finished = False
         self._stage_key = key
         self._stage = text
         self._emit(self._payload("none"))
 
     def _finish_startup(self) -> None:
         self._starting = False
+        self._startup_finished = True
         self._stage_key = None
         self._stage = None
 
@@ -776,10 +779,13 @@ class TrainingSession:
                 entries = []
             reset = self._reset_flag
             self._reset_flag = False
+            startup_finished = self._startup_finished
+            self._startup_finished = False
             payload = {
                 "type": "snapshot",
                 "status": status,
                 "starting": bool(self._starting),
+                "startup_finished": bool(startup_finished),
                 "stage_key": self._stage_key,
                 "stage": self._stage,
                 "running": bool(self.running),
