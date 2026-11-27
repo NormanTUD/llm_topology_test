@@ -63,7 +63,7 @@ python3 run.py --check
 ## Trainingshinweise
 
 - Exakte Anzahlen (z. B. `2× T²`) lernen sehr schnell und präzise: in lokalen
-  Tests nach ~150 Steps bei `N=256`, Batch 32 und DeepSets etwa 95–100 %
+  Tests nach ~150 Steps bei `N=128–256`, Batch 32 und DeepSets etwa 95–100 %
   Exact-Match auf frischen Proben.
 - Ranges und Auto-Mix sind bewusst explorativ. Variierende Anzahlen mehrerer
   Typen sind ein deutlich schwereres Lernziel und brauchen mehr Steps,

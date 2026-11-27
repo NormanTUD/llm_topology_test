@@ -311,7 +311,7 @@ function collectConfig() {
       ...(base.data || {}),
       composition: composition.length ? composition : [{ type: "torus", count_min: 1, count_max: 1, size_min: 0.7, size_max: 1.0, mode: "surface", n: 2 }],
       auto_mix: $("#auto-mix").checked,
-      n_points: clamp(toInt($("#n-points").value, 256), 32, 4096),
+      n_points: clamp(toInt($("#n-points").value, 128), 32, 4096),
       noise: clamp(toFloat($("#noise").value, 0), 0, 0.3),
       deform: clamp(toFloat($("#deform").value, 0), 0, 1),
       rotate_jitter: clamp(toFloat($("#rot-jitter").value, 1), 0, 1),
