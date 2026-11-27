@@ -262,6 +262,7 @@ def _bootstrap() -> None:
             )
 
     if not _is_musl() and not _has_module(python, "ripser"):
+        _log("Installiere TDA-Abhängigkeit ripser (einmalig, uv-cache) ...")
         try:
             _run(
                 [

@@ -680,6 +680,12 @@ class TrainingSession:
                 dataset_pred = self._dataset_pred[index].copy()
             step = int(self.step)
             epoch = int(self._epoch)
+            example_targets = self._dataset_y[:count].tolist()
+            example_preds = (
+                self._dataset_pred[:count].tolist()
+                if self._dataset_pred is not None
+                else None
+            )
         model = ActivationModel(arch, activation, arrays)
         catalog = model.catalog()
         allowed = [item for item in catalog if item["source"] == source]
@@ -738,6 +744,8 @@ class TrainingSession:
                 "pred": None if prediction is None else [float(v) for v in prediction],
                 "pred_rounded": None if prediction is None else [int(max(0.0, np.floor(float(v) + 0.5))) for v in prediction],
             },
+            "example_targets": example_targets,
+            "example_preds": example_preds,
             "step": step,
             "epoch": epoch,
             "activation": activation,

@@ -599,7 +599,24 @@ function activateTab(name) {
   state.activeTab = name;
   $$(".tab-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === name));
   $$(".tab-panel").forEach((panel) => panel.classList.toggle("active", panel.id === `tab-${name}`));
-  if (name === "analysis") {
+  if (name === "train") {
+    const snapshot = state.snapshot;
+    if (snapshot) {
+      renderDataset(state.datasetCache, snapshot);
+      let hero = snapshot.sample;
+      let focused = false;
+      if (state.focusSlot != null) {
+        const item = state.datasetCache.find((sample) => sample.slot === state.focusSlot);
+        if (item) { hero = item; focused = true; }
+      }
+      if (hero) {
+        state.sampleId = String(hero.id);
+        renderSample(hero, snapshot, { log: false, focus: focused });
+      }
+      renderSampleLog();
+      state.chartDirty = true;
+    }
+  } else if (name === "analysis") {
     const datasetCount = state.snapshot?.dataset?.length || 0;
     if (state.focusSlot != null && state.focusSlot < datasetCount) {
       state.analysis.sample = state.focusSlot;
@@ -790,8 +807,16 @@ function renderAnalysisPCA(data) {
   ctx.fillText(`PC${ix + 1} →`, w - 48, h - 8);
   ctx.save(); ctx.translate(10, 78); ctx.rotate(-Math.PI / 2); ctx.fillText(`PC${iy + 1} →`, 0, 0); ctx.restore();
   ctx.globalCompositeOperation = "lighter";
+  let values = null;
+  if (data.source === "examples" && Array.isArray(data.example_preds)) {
+    values = data.example_preds.map((row) => row[data.saliency?.output_index ?? 1] || 0);
+  }
+  const vmax = values ? Math.max(1, ...values) : 1;
   coords.forEach((point, idx) => {
-    const sprite = pointSprite(PALETTE[idx % PALETTE.length]);
+    let colorIndex = idx;
+    if (values) colorIndex = Math.round((values[idx] / vmax) * (PALETTE.length - 1));
+    else if (Array.isArray(data.input_labels) && data.source === "points") colorIndex = data.input_labels[idx] || 0;
+    const sprite = pointSprite(PALETTE[colorIndex % PALETTE.length]);
     const r = Math.max(2.0, Math.min(w, h) * 0.012);
     ctx.globalAlpha = 0.85;
     ctx.drawImage(sprite, sx(point[ix]) - r, sy(point[iy]) - r, r * 2, r * 2);
@@ -1406,29 +1431,31 @@ function applySnapshot(snapshot, opts = {}) {
   ) {
     state.focusSlot = null;
   }
-  renderDataset(state.datasetCache, snapshot);
-
-  let hero = snapshot.sample;
-  let allowLog = true;
-  if (state.focusSlot != null) {
-    const focused = state.datasetCache.find((item) => item.slot === state.focusSlot);
-    if (focused) {
-      hero = focused;
-      allowLog = false;
+  const trainVisible = state.activeTab === "train";
+  if (trainVisible) {
+    renderDataset(state.datasetCache, snapshot);
+    let hero = snapshot.sample;
+    let allowLog = true;
+    if (state.focusSlot != null) {
+      const focused = state.datasetCache.find((item) => item.slot === state.focusSlot);
+      if (focused) {
+        hero = focused;
+        allowLog = false;
+      }
     }
-  }
-  if (hero) {
-    const heroKey = String(hero.id);
-    if (heroKey !== state.sampleId) {
-      state.sampleId = heroKey;
-      renderSample(hero, snapshot, { log: allowLog, focus: state.focusSlot != null });
-    } else {
-      updatePredictionOnly(hero);
+    if (hero) {
+      const heroKey = String(hero.id);
+      if (heroKey !== state.sampleId) {
+        state.sampleId = heroKey;
+        renderSample(hero, snapshot, { log: allowLog, focus: state.focusSlot != null });
+      } else {
+        updatePredictionOnly(hero);
+      }
     }
-  }
-
-  if (snapshot.reset) {
-    renderSampleLog();
+    if (snapshot.reset) {
+      renderSampleLog();
+    }
+    state.chartDirty = true;
   }
   updateModelDetails();
   if (state.activeTab === "analysis") {
@@ -1438,7 +1465,6 @@ function applySnapshot(snapshot, opts = {}) {
       refreshAnalysis(false);
     }
   }
-  state.chartDirty = true;
 }
 
 function renderStatus(s) {
