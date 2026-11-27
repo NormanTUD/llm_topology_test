@@ -957,7 +957,10 @@ function renderChips(composition) {
   wrap.innerHTML = composition.map((c) => {
     const color = PALETTE[(c.index || 0) % PALETTE.length];
     const mode = c.mode === "volume" ? "vol" : "fl";
-    return `<span class="chip"><i style="background:${color};box-shadow:0 0 8px ${color}"></i>${esc(c.short)} <b>${mode}</b> <span class="chip-betti">(${c.betti.join(",")})</span></span>`;
+    const short = c.kind === "ntorus"
+      ? `n-T${c.n === 1 ? "¹" : "²"}`
+      : c.short;
+    return `<span class="chip"><i style="background:${color};box-shadow:0 0 8px ${color}"></i>${esc(short)} <b>${mode}</b> <span class="chip-betti">(${c.betti.join(",")})</span></span>`;
   }).join("");
 }
 
