@@ -296,6 +296,11 @@ class NumpyDeepSets(_NumpyBase):
 
     def _forward(self, x: np.ndarray):
         if x.ndim == 2:
+            if x.shape[1] != self.n_points * 3:
+                raise ValueError(
+                    f"DeepSets erwartet {self.n_points * 3} Inputs pro Beispiel, "
+                    f"erhielt {x.shape[1]}"
+                )
             x = x.reshape(-1, self.n_points, 3)
         z1 = x @ self.w1 + self.b1
         h1 = _act(self.activation, z1)
@@ -479,6 +484,11 @@ if TORCH_AVAILABLE:  # pragma: no branch
         def _prepare(self, x: np.ndarray) -> "torch.Tensor":
             tensor = torch.from_numpy(np.asarray(x, dtype=np.float32))
             if self.mode == "deepsets":
+                if tensor.shape[1] != self.n_points * 3:
+                    raise ValueError(
+                        f"DeepSets erwartet {self.n_points * 3} Inputs pro Beispiel, "
+                        f"erhielt {tensor.shape[1]}"
+                    )
                 tensor = tensor.view(-1, self.n_points, 3)
             return tensor
 

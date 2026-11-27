@@ -75,10 +75,15 @@ python3 run.py --check
   `Stretch-Tori`, `Noisy Tori`, `Auto-Mix` und `Alles gemischt`. Ein Klick
   lädt die Daten und startet das Training.
 - **Datensatz-Galerie**: Während des Trainings werden alle Beispiele des
-  Datensatzes angezeigt (bis 64 Miniaturen; bei größeren Datensätzen „x von y“).
-  Jede Karte zeigt links die Struktur, rechts Ziel-Betti und die
-  Netz-Vorhersage. Die aktive Batch ist grün markiert; Klick pinnt den Fokus,
-  `Live-Batch` löst ihn. Die Batch-Größe ist live einstellbar.
+  Datensatzes auf dem Training-Tab angezeigt (bis 64 Miniaturen; bei größeren
+  Datensätzen „x von y“). Jede Karte zeigt links die Struktur, rechts
+  Ziel-Betti und die Netz-Vorhersage. Die aktive Batch ist grün markiert;
+  Klick pinnt den Fokus, `Live-Batch` löst ihn.
+- **Training-Diagnose**: „x von y richtig“, Exact-Match, Fehler pro
+  Betti-Dimension, die problematischste Dimension, häufigste Verwechslung
+  (z. B. „b₁ 2 → 3“) und eine **Konfusionsmatrix über alle Dimensionen**.
+- **Loss-Hover**: Die Lernkurve zeigt beim Mouseover exakte Werte für Step,
+  Train-Loss, Validation-Loss, MAE und Exact-Match.
 - **Sofort-Feedback beim Start**: Spinner-Overlay mit echten Phasen
   (`Modell`, `Datensatz`, `Validierung`, `Training`), damit sichtbar ist, was
   während der Initialisierung passiert.
@@ -86,7 +91,14 @@ python3 run.py --check
   Architektur, Konfiguration, Trainingsverlauf und dem **exakten Datensatz**.
   Funktioniert auch über Backend-Grenzen hinweg (PyTorch ↔ NumPy), da die
   Arrays in kanonischer NumPy-Orientierung gespeichert werden.
-- **Vier Tabs**: `Training`, `Analyse`, `Unseen-Test`, `Modelle`.
+- **Fünf Tabs**: `Training`, `Data`, `Analyse`, `Unseen-Test`, `Modelle`.
+  Beim Start springt die App automatisch auf `Training`. Eine globale
+  Hyperparameter-Leiste (Optimizer, LR, Batch, Loss, Layer, Breite,
+  Aktivierung, Steps/s) bleibt oben sichtbar; die Detail-Konfiguration liegt
+  im `Data`-Tab.
+- **Seite statt Mini-Scrollboxen**: Der gesamte Inhalt scrollt natürlich; die
+  Datensatz-Galerie, Analyse und Formeln haben keine eigenen vertikalen
+  Scroll-Container mehr.
 - **Analyse-Tab**: Konfusionsmatrizen für b₀/b₁/b₂, PCA der Aktivierungen
   zwischen den Layern, TDA (Vietoris–Rips) der hochdimensionalen
   Repräsentation, Persistenz-Barcodes, Input-Saliency ∂ŷ/∂x (Rückprojektion),
@@ -95,6 +107,7 @@ python3 run.py --check
 - **Unseen-Test-Tab**: Neue Kompositionen per Syntax (z. B.
   `1-5 torus, 1 ntorus, 2-3 trefoil`), neuer Seed, analytische Betti-Zahlen,
   Vorhersagen, Exact/MAE und Konfusionsmatrizen auf nie gesehenen Daten.
+  Die Punktzahl ist durch das trainierte Netz fixiert (Input-Dimension).
 - **Validation**: separates Val-Set mit fester Seed-Basis; per Toggle kann es
   dieselbe Augmentierung (Rotation, Streckung, Verzerrung, Rauschen) nutzen.
 - **Netz konfigurieren**: Standard ist ein **DeepSets**-Encoder (gemeinsames

@@ -237,18 +237,20 @@ class ModelTests(unittest.TestCase):
         payload = session._payload("delta")
         self.assertIsNotNone(payload["confusion"])
         self.assertEqual(len(payload["confusion"]["matrices"]), 3)
+        self.assertIn("overall", payload["confusion"])
 
         test_data = DataConfig(
             composition=[
                 ShapeRow(type="circle", count_min=2, count_max=2),
                 ShapeRow(type="trefoil", count_min=1, count_max=1),
             ],
-            n_points=32,
+            n_points=64,
             dataset_size=4,
             seed=99,
         )
         result = session.generate_test(test_data, count=4, seed=123)
         self.assertEqual(result["count"], 4)
+        self.assertEqual(result["n_points"], 32)
         self.assertEqual(len(result["examples"]), 4)
         self.assertEqual(len(result["confusion"]["matrices"]), 3)
         self.assertIn("exact", result["metrics"])

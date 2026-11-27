@@ -182,6 +182,8 @@ const state = {
   logs: [],
   chart: { log: false, smooth: true },
   chartDirty: true,
+  chartGeom: null,
+  chartHover: null,
   pushing: false,
   pushPending: false,
   lastNeedsRestart: false,
@@ -214,8 +216,16 @@ function activeArchMode() {
 
 function setArchMode(mode) {
   $$("#arch-mode button").forEach((b) => b.classList.toggle("active", b.dataset.value === mode));
-  $("#arch-range").classList.toggle("hidden", mode !== "range");
-  $("#arch-manual").classList.toggle("hidden", mode !== "manual");
+  const range = $("#arch-range");
+  if (range) range.classList.toggle("hidden", mode !== "range");
+  const manual = $("#arch-manual");
+  if (manual) manual.classList.toggle("hidden", mode !== "manual");
+  ["layers-min", "layers-max", "width-min", "width-max"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = mode !== "range";
+  });
+  const widths = $("#manual-widths");
+  if (widths) widths.disabled = mode !== "manual";
 }
 
 function updateInDim() {
@@ -505,6 +515,7 @@ async function applyPreset(id) {
   state.activePreset = id;
   hydrateForm();
   buildPresets();
+  activateTab("train");
   const startupBegan = performance.now();
   beginStartup("model", `Datenset „${preset.label}“ wird geladen …`);
   try {
@@ -592,7 +603,7 @@ async function loadModelFile(file) {
 }
 
 /* --------------------------------------------------------------- tabs/lab */
-const TAB_NAMES = ["train", "analysis", "test", "models"];
+const TAB_NAMES = ["train", "data", "analysis", "test", "models"];
 
 function activateTab(name) {
   if (!TAB_NAMES.includes(name)) return;
@@ -1022,7 +1033,6 @@ function buildTestPresets() {
     const preset = PRESETS.find((p) => p.id === select.value);
     if (preset) {
       $("#test-composition").value = presetCompositionText(preset.data.composition);
-      $("#test-npoints").value = preset.data.n_points || 128;
     }
   });
 }
@@ -1094,7 +1104,7 @@ async function generateTest() {
     $("#test-metrics").textContent = `Exact ${(100 * result.metrics.exact).toFixed(1)}% · MAE ${result.metrics.mae.map((v) => v.toFixed(2)).join(" / ")} · ${result.shown}/${result.count}`;
     renderConfusion($("#test-confusion"), result.confusion);
     renderTestExamples(result.examples);
-    status.textContent = `${result.count} Beispiele · Seed ${result.seed}`;
+    status.textContent = `${result.count} Beispiele · N=${result.n_points} · Seed ${result.seed}`;
     toast(`Unseen-Test fertig · ${result.count} Beispiele`);
   } catch (err) {
     status.textContent = err.message || "Test fehlgeschlagen";
@@ -1138,12 +1148,73 @@ function updateModelDetails() {
   details.innerHTML = items.map(([label, value]) => `<div class="md-item"><span>${esc(label)}</span><b>${esc(String(value ?? "–"))}</b></div>`).join("");
 }
 
+function matrixBlockHTML(labels, matrix, title, correct, total) {
+  const max = Math.max(1, ...matrix.flat());
+  const head = [`<div class="cm-corner"></div>`, ...labels.map((label) => `<div class="cm-head">${label}</div>`)].join("");
+  const rows = matrix.map((row, trueLabel) => {
+    const cells = row.map((count, predLabel) => {
+      const v = Math.max(0, Math.min(1, count / max));
+      const cls = trueLabel === predLabel ? "diag" : "off";
+      return `<div class="cm-cell ${count ? cls : ""}" style="--v:${v.toFixed(3)}" title="wahr ${labels[trueLabel]} → vorhergesagt ${labels[predLabel]}: ${count}">${count || ""}</div>`;
+    }).join("");
+    return `<div class="cm-head">${labels[trueLabel]}</div>${cells}`;
+  }).join("");
+  return `<div class="confusion-block">
+    <div class="confusion-title"><span>${esc(title)} · wahr ↓ / vorhergesagt →</span><b>${correct}/${total}</b></div>
+    <div class="confusion-matrix" style="grid-template-columns:28px repeat(${labels.length},minmax(0,1fr))">${head}${rows}</div>
+  </div>`;
+}
+
+function renderTrainingDiagnosis(confusion) {
+  const text = $("#diagnosis-text");
+  const container = $("#training-confusion");
+  const exact = $("#diagnosis-exact");
+  if (!text || !container) return;
+  if (!confusion) {
+    text.textContent = "Noch keine Vorhersagen – Training starten.";
+    container.innerHTML = "";
+    if (exact) exact.textContent = "–";
+    return;
+  }
+  const labels = ["b₀", "b₁", "b₂"];
+  const total = confusion.total || 0;
+  const errors = (confusion.correct || [0, 0, 0]).map((value) => total - value);
+  const order = [0, 1, 2].sort((a, b) => errors[b] - errors[a]);
+  let top = { count: 0, dim: 0, t: 0, p: 0 };
+  (confusion.matrices || []).forEach((matrix, dim) => {
+    matrix.forEach((row, t) => row.forEach((count, p) => {
+      if (t !== p && count > top.count) top = { count, dim, t, p };
+    }));
+  });
+  const pct = (100 * confusion.exact_correct / Math.max(1, confusion.exact_total)).toFixed(1);
+  if (exact) exact.textContent = `${confusion.exact_correct}/${confusion.exact_total} · ${pct}%`;
+  const dimLine = labels.map((label, idx) => `<span class="${errors[idx] ? "err" : "ok"}">${label} ${confusion.correct[idx]}/${total}</span>`).join(" · ");
+  const worst = errors[order[0]] === 0
+    ? "keine Fehler – alle Dimensionen perfekt."
+    : `Die meisten Probleme: <b>${labels[order[0]]}</b> (${errors[order[0]]} Fehler), dann ${labels[order[1]]} (${errors[order[1]]}), ${labels[order[2]]} (${errors[order[2]]}).`;
+  const confusionLine = top.count > 0
+    ? `Häufigste Verwechslung: <b>${labels[top.dim]} ${top.t} → ${top.p}</b> (${top.count}×).`
+    : "Keine Verwechslungen.";
+  text.innerHTML = `<b>Exact:</b> ${confusion.exact_correct} von ${confusion.exact_total} richtig (${pct}%).<br>${dimLine}.<br>${worst}<br>${confusionLine}`;
+  if (confusion.overall) {
+    container.innerHTML = matrixBlockHTML(
+      confusion.overall.labels, confusion.overall.matrix,
+      "Über alle Dimensionen", confusion.overall.correct, confusion.overall.total,
+    );
+  } else {
+    container.innerHTML = "";
+  }
+}
+
 /* --------------------------------------------------------------- controls */
 function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
     const running = state.snapshot?.running;
     const startupBegan = performance.now();
-    if (!running) beginStartup("model", "Training wird vorbereitet …");
+    if (!running) {
+      activateTab("train");
+      beginStartup("model", "Training wird vorbereitet …");
+    }
     try {
       const res = await api(running ? "/api/session/pause" : "/api/session/start", {});
       applySnapshot(res);
@@ -1304,6 +1375,45 @@ function bindControls() {
     setViewerPointScale(toFloat(ev.target.value, 1.25));
   });
 
+  const lossCanvas = $("#loss-chart");
+  const lossTooltip = $("#chart-tooltip");
+  if (lossCanvas && lossTooltip) {
+    lossCanvas.addEventListener("mousemove", (ev) => {
+      const geom = state.chartGeom;
+      const hist = state.history.slice(-3000);
+      if (!geom || !hist.length) return;
+      const rect = lossCanvas.getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const t = clamp((mx - geom.padL) / Math.max(1, geom.plotW), 0, 1);
+      const targetStep = geom.xMin + t * (geom.xMax - geom.xMin);
+      let best = hist[0];
+      for (const entry of hist) {
+        if (Math.abs(entry[0] - targetStep) < Math.abs(best[0] - targetStep)) best = entry;
+      }
+      state.chartHover = best[0];
+      state.chartDirty = true;
+      const wrap = lossCanvas.parentElement;
+      const wr = wrap.getBoundingClientRect();
+      let left = ev.clientX - wr.left + 12;
+      if (left + 178 > wr.width) left = ev.clientX - wr.left - 186;
+      let top = ev.clientY - wr.top - 8;
+      top = clamp(top, 4, wr.height - 86);
+      lossTooltip.innerHTML = `<div class="tt-row"><span>Step</span><b>${best[0]}</b></div>` +
+        `<div class="tt-row"><span>Train</span><b>${fmtLoss(best[1])}</b></div>` +
+        `<div class="tt-row"><span>Val</span><b>${fmtLoss(best[2])}</b></div>` +
+        `<div class="tt-row"><span>MAE</span><b>${fmt(best[3], 3)}</b></div>` +
+        `<div class="tt-row"><span>Exact</span><b>${(100 * best[4]).toFixed(1)}%</b></div>`;
+      lossTooltip.style.left = `${left}px`;
+      lossTooltip.style.top = `${top}px`;
+      lossTooltip.classList.remove("hidden");
+    });
+    lossCanvas.addEventListener("mouseleave", () => {
+      state.chartHover = null;
+      state.chartDirty = true;
+      lossTooltip.classList.add("hidden");
+    });
+  }
+
   $("#chart-log").addEventListener("click", () => {
     state.chart.log = !state.chart.log;
     $("#chart-log").classList.toggle("active", state.chart.log);
@@ -1417,6 +1527,14 @@ function applySnapshot(snapshot, opts = {}) {
 
   renderStatus(snapshot);
   renderArch(snapshot.arch, snapshot.needs_restart);
+  renderTrainingDiagnosis(snapshot.confusion);
+  const modelN = snapshot.arch?.n_points || state.config?.data?.n_points;
+  const testN = $("#test-npoints");
+  if (testN && modelN) {
+    testN.value = modelN;
+    testN.disabled = true;
+    testN.title = "Wird durch das trainierte Netz fixiert";
+  }
 
   if (snapshot.error && snapshot.error !== state.lastError) {
     toast(snapshot.error, true, 5000);
@@ -1944,6 +2062,7 @@ function drawChart() {
     const t = ((log ? Math.log10(v) : v) - lo) / Math.max(1e-9, hi - lo);
     return padT + (1 - t) * plotH;
   };
+  state.chartGeom = { px, py, xMin, xMax, padL, padR, plotW, w, h, padB };
 
   ctx.save();
   ctx.strokeStyle = "rgba(148,163,184,0.10)";
@@ -2049,6 +2168,23 @@ function drawChart() {
     ctx.shadowBlur = 12;
     ctx.fill();
     ctx.shadowBlur = 0;
+  }
+  if (state.chartHover != null) {
+    const entry = hist.find((item) => item[0] === state.chartHover);
+    if (entry) {
+      const hx = px(entry[0]);
+      ctx.strokeStyle = "rgba(226,232,240,0.35)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, h - padB); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(hx, py(Math.max(entry[1], 1e-9)), 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = "#67e8f9"; ctx.shadowColor = "rgba(34,211,238,0.9)"; ctx.shadowBlur = 10; ctx.fill(); ctx.shadowBlur = 0;
+      if (entry[2] != null) {
+        ctx.beginPath(); ctx.arc(hx, py(Math.max(entry[2], 1e-9)), 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = "#f472b6"; ctx.shadowColor = "rgba(244,114,182,0.8)"; ctx.shadowBlur = 8; ctx.fill(); ctx.shadowBlur = 0;
+      }
+    }
   }
   ctx.restore();
 }

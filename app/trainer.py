@@ -378,6 +378,11 @@ class TrainingSession:
                 matrix[int(tv), int(pv)] += 1
             matrices.append(matrix.tolist())
             correct.append(int(np.trace(matrix)))
+        overall_true = np.concatenate([np.clip(true[:, d].astype(int), 0, limit) for d in range(3)])
+        overall_pred = np.concatenate([np.clip(pred[:, d].astype(int), 0, limit) for d in range(3)])
+        overall = np.zeros((limit + 1, limit + 1), dtype=np.int64)
+        for tv, pv in zip(overall_true, overall_pred):
+            overall[int(tv), int(pv)] += 1
         self._confusion = {
             "labels": labels,
             "matrices": matrices,
@@ -386,6 +391,12 @@ class TrainingSession:
             "exact_correct": int(np.sum(np.all(pred == true, axis=1))),
             "exact_total": int(n),
             "clipped": clipped,
+            "overall": {
+                "labels": labels,
+                "matrix": overall.tolist(),
+                "correct": int(np.trace(overall)),
+                "total": int(len(overall_true)),
+            },
         }
 
     def _refresh_dataset_predictions_locked(self) -> None:
@@ -766,12 +777,29 @@ class TrainingSession:
                 raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
             model = self.model
             step = int(self.step)
+            arch = dict(self.arch or {})
+        model_n = int(arch.get("n_points") or self.config.data.n_points)
+        if int(data.n_points) != model_n:
+            data = data.model_copy(deep=True)
+            data.n_points = model_n
+            try:
+                data = DataConfig.model_validate(data.model_dump())
+            except Exception as exc:
+                raise ValueError(
+                    f"Test-Komposition passt nicht zu N={model_n}: {exc}"
+                ) from exc
         rng = np.random.default_rng(int(seed) & 0x7FFFFFFF)
         samples: list[dict[str, Any]] = []
         x = np.empty((count, data.n_points * 3), dtype=np.float32)
         y = np.empty((count, 3), dtype=np.float32)
         for idx in range(count):
-            sample = generate_sample(data, rng, augment=augment)
+            try:
+                sample = generate_sample(data, rng, augment=augment)
+            except Exception as exc:
+                raise ValueError(
+                    f"Testdaten konnten nicht erzeugt werden "
+                    f"(Beispiel {idx + 1}/{count}): {exc}"
+                ) from exc
             samples.append(sample)
             x[idx] = sample["points"].reshape(-1)
             y[idx] = sample["betti"]
@@ -799,6 +827,10 @@ class TrainingSession:
             for tv, pv in zip(t, p):
                 matrix[int(tv), int(pv)] += 1
             matrices.append(matrix.tolist())
+        overall = np.zeros((limit + 1, limit + 1), dtype=np.int64)
+        for dim in range(3):
+            for tv, pv in zip(np.clip(y[:, dim].astype(int), 0, limit), np.clip(pred_int[:, dim].astype(int), 0, limit)):
+                overall[int(tv), int(pv)] += 1
         mae = np.mean(np.abs(pred - y), axis=0)
         return {
             "ok": True,
@@ -806,6 +838,7 @@ class TrainingSession:
             "shown": len(examples),
             "seed": int(seed),
             "augment": bool(augment),
+            "n_points": model_n,
             "examples": examples,
             "metrics": {
                 "mae": [float(v) for v in mae],
@@ -820,6 +853,12 @@ class TrainingSession:
                 "exact_correct": int(np.sum(np.all(pred_int == y, axis=1))),
                 "exact_total": int(count),
                 "clipped": bool(np.any(y > limit) or np.any(pred_int > limit)),
+                "overall": {
+                    "labels": labels,
+                    "matrix": overall.tolist(),
+                    "correct": int(np.trace(overall)),
+                    "total": int(overall.sum()),
+                },
             },
         }
 
