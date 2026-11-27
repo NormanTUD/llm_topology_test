@@ -19,9 +19,10 @@ COPY . /workspace
 # Pre-warm the same .venv that run.py would create, including CPU PyTorch.
 RUN uv venv --python 3.12 .venv \
     && uv pip install --python .venv/bin/python -e . \
-    && uv pip install --python .venv/bin/python torch>=2.5 \
+    && uv pip install --python .venv/bin/python "torch>=2.5" \
          --index-url https://download.pytorch.org/whl/cpu \
-         --extra-index-url https://pypi.org/simple
+         --extra-index-url https://pypi.org/simple \
+         --index-strategy unsafe-best-match
 
 EXPOSE 8000
 

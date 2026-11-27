@@ -124,12 +124,12 @@ def _bootstrap() -> None:
 
     torch_marker = VENV / ".musl_no_torch"
     if _is_musl():
-        if not _has_module(python, "torch"):
-            if not torch_marker.exists():
+        if not torch_marker.exists():
+            if not _has_module(python, "torch"):
                 _log("musl erkannt - keine PyTorch-Wheels; starte mit NumPy-Backend.")
                 torch_marker.write_text("musl\n", encoding="utf-8")
-        else:
-            torch_marker.unlink(missing_ok=True)
+            else:
+                torch_marker.unlink(missing_ok=True)
     elif not _has_module(python, "torch"):
         _log("Installiere PyTorch CPU (einmalig) ...")
         try:

@@ -1,0 +1,10 @@
+.git
+.venv
+.uv
+__pycache__
+*.py[cod]
+.bootstrap.log
+.pytest_cache
+exports
+*.npz
+*.pt
