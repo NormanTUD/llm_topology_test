@@ -68,6 +68,21 @@
       </div>
       <div class="control-scroll">
 
+        <div class="model-block">
+          <div class="comp-head"><span>Modell</span><span class="micro" id="model-state">kein Checkpoint</span></div>
+          <div class="model-actions">
+            <button id="btn-save-model" class="btn btn-ghost" type="button">Speichern</button>
+            <label class="btn btn-ghost file-btn" for="model-file">Laden</label>
+            <input id="model-file" type="file" accept=".npz,.topo" hidden />
+          </div>
+          <div class="hint-box">Portables Format: Gewichte, Architektur, Config und Trainingsverlauf.</div>
+        </div>
+
+        <div class="preset-block">
+          <div class="comp-head"><span>Datensets</span><span class="micro">1 Klick · laden &amp; starten</span></div>
+          <div id="preset-grid" class="preset-grid"></div>
+        </div>
+
         <details class="group" open>
           <summary><span class="group-index">01</span><span>Daten &amp; Punkte</span><span class="chev">⌄</span></summary>
           <div class="group-body">
@@ -154,11 +169,16 @@
               <small>glatter Diffeomorphismus, Topologie bleibt</small>
             </div>
             <div class="slider-row">
+              <div class="slider-head"><span>Streckung</span><b id="stretch-val">0%</b></div>
+              <input id="stretch" type="range" min="0" max="1" step="0.01" />
+              <small>anisotrope Homeomorphismen, z. B. langgezogener Torus</small>
+            </div>
+            <div class="slider-row">
               <div class="slider-head"><span>Rauschen</span><b id="noise-val">0%</b></div>
               <input id="noise" type="range" min="0" max="0.3" step="0.005" />
               <small>Gauß-Rauschen nach der Normalisierung</small>
             </div>
-            <div class="hint-box">Verzerrung nutzt ein Lipschitz-beschränktes Vektorfeld (&lt; 1): lokal organisch, global topologie-erhaltend.</div>
+            <div class="hint-box">Verzerrung nutzt ein Lipschitz-beschränktes Vektorfeld (&lt; 1), Streckung eine invertierbare lineare Abbildung: beides erhält die Topologie.</div>
           </div>
         </details>
 
@@ -186,7 +206,12 @@
               <label class="field"><span>Weight Decay</span><input id="weight-decay" type="number" min="0" max="0.1" step="0.0001" /></label>
             </div>
             <label class="field"><span>Gradient Clip</span><input id="grad-clip" type="number" min="0" max="100" step="0.1" /></label>
-            <div class="hint-box">Änderungen an Punkten, Architektur oder Aktivierung erfordern einen Neustart; alles andere greift live.</div>
+            <label class="toggle-row">
+              <span><strong>Validation augmentieren</strong><small>Rotation, Streckung, Verzerrung &amp; Rauschen auch im Val-Set</small></span>
+              <input id="val-augment" type="checkbox" class="switch" />
+              <i></i>
+            </label>
+            <div class="hint-box">Val-Set wird separat mit festem Seed erzeugt. Änderungen an Punkten, Architektur oder Aktivierung erfordern einen Neustart; alles andere greift live.</div>
           </div>
         </details>
 
@@ -303,6 +328,19 @@
 
       </div>
     </aside>
+
+    <section class="panel batch-panel">
+      <div class="panel-head">
+        <div><div class="eyebrow">BATCH-ANSICHT</div><h2>Alle Beispiele</h2></div>
+        <div class="batch-tools">
+          <span class="chip-soft" id="batch-info">Batch 32 · 0 gezeigt</span>
+          <label class="batch-quick">Batch <input id="batch-size-quick" type="number" min="1" max="512" step="1" /></label>
+          <button id="btn-batch-live" class="mini-toggle active" type="button">Live-Fokus</button>
+        </div>
+      </div>
+      <div class="batch-hint" id="batch-hint">Während des Trainings erscheinen hier alle Beispiele der aktuellen Batch. Klicke eine Karte für den Fokus im Hauptviewer.</div>
+      <div id="batch-grid" class="batch-grid"><div class="empty-small">Training starten, um Beispiele zu sehen.</div></div>
+    </section>
   </main>
 
   <div id="toast" class="toast" role="status"></div>

@@ -4,9 +4,10 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from .config import AppConfig
 from .shapes import shape_metadata
@@ -124,6 +125,30 @@ def reset() -> dict:
 @app.post("/api/preview")
 def preview() -> dict:
     return session.preview()
+
+
+@app.get("/api/model/export")
+def export_model() -> Response:
+    try:
+        data, filename = session.export_model_bytes()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/model/import")
+async def import_model(request: Request) -> dict:
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="Leere Modelldatei")
+    try:
+        return await run_in_threadpool(session.import_model_bytes, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.websocket("/ws")

@@ -221,6 +221,47 @@ def _free_port(start: int, host: str) -> int:
 
 
 def _banner(url: str, backend: str) -> None:
+    try:
+        from rich import box
+        from rich.console import Console
+        from rich.panel import Panel
+        from rich.table import Table
+        from rich.text import Text
+
+        console = Console(highlight=False)
+        title = Text()
+        title.append("TOPO LAB", style="bold bright_white")
+        title.append("   neuronale betti-maschine", style="dim")
+
+        table = Table.grid(padding=(0, 2))
+        table.add_column(style="dim", justify="right", no_wrap=True)
+        table.add_column(no_wrap=True)
+        table.add_row("Browser", f"[bold bright_cyan]{url}[/]")
+        backend_style = "bold bright_green" if "PyTorch" in backend else "bold bright_yellow"
+        table.add_row("Backend", f"[{backend_style}]{backend}[/]")
+        table.add_row("Datensets", "[dim]Presets im linken Panel[/]")
+        table.add_row("Modelle", "[dim]Speichern / Laden im Panel „Modell“[/]")
+        table.add_row("Stop", "[dim]Strg+C[/]")
+
+        console.print()
+        console.print(
+            Panel.fit(
+                table,
+                title=title,
+                title_align="left",
+                border_style="bright_cyan",
+                box=box.ROUNDED,
+                padding=(1, 2),
+            ),
+            justify="left",
+        )
+        console.print(
+            "  [dim]Tipp: Die Batch-Ansicht zeigt alle Beispiele der aktuellen Trainings-Batch.[/]\n"
+        )
+        return
+    except Exception:
+        pass
+
     line = "─" * 58
     print(f"\n\033[38;5;51m╭{line}╮\033[0m")
     print("\033[38;5;51m│\033[0m  \033[1mTOPO LAB\033[0m  ·  neuronale Betti-Maschine          \033[38;5;51m│\033[0m")

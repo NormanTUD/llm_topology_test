@@ -13,6 +13,53 @@ const ACT_LABELS = {
   silu: "SiLU", sigmoid: "Sigmoid", sin: "Sin",
 };
 
+const presetRow = (type, cmin, cmax, mode = "surface", n = 2) => ({
+  type, count_min: cmin, count_max: cmax, size_min: 0.55, size_max: 1.15, mode, n,
+});
+
+const PRESETS = [
+  {
+    id: "torus-solo", label: "T² Solo", hint: "1 Torus, sauber",
+    data: { n_points: 128, auto_mix: false, composition: [presetRow("torus", 1, 1)], deform: 0, stretch: 0, noise: 0, rotate_jitter: 1, scale_jitter: 0.15 },
+  },
+  {
+    id: "torus-two", label: "2× T²", hint: "Betti (2,4,2)",
+    data: { n_points: 160, auto_mix: false, composition: [presetRow("torus", 2, 2)], deform: 0, stretch: 0, noise: 0 },
+  },
+  {
+    id: "betti-mix", label: "Betti-Mix", hint: "1–5 T² · 1 T²ⁿ · 2–3 Knoten",
+    data: { n_points: 256, auto_mix: false, composition: [presetRow("torus", 1, 5), presetRow("ntorus", 1, 1, "surface", 2), presetRow("trefoil", 2, 3)], deform: 0.08, stretch: 0.12, noise: 0.005 },
+  },
+  {
+    id: "rings-knots", label: "Ringe & Knoten", hint: "2–3 S¹ · 2–3 Knoten",
+    data: { n_points: 192, auto_mix: false, composition: [presetRow("circle", 2, 3), presetRow("trefoil", 2, 3)], deform: 0.1, stretch: 0.2 },
+  },
+  {
+    id: "spheres", label: "Sphären-Mix", hint: "S² + Vollkugel + Ringe",
+    data: { n_points: 192, auto_mix: false, composition: [presetRow("sphere", 1, 2, "surface"), presetRow("sphere", 1, 1, "volume"), presetRow("circle", 2, 2)], deform: 0.08, stretch: 0.1 },
+  },
+  {
+    id: "volumes", label: "Volumen-Trio", hint: "Vollkugel · Volltorus · Vollzylinder",
+    data: { n_points: 192, auto_mix: false, composition: [presetRow("sphere", 1, 1, "volume"), presetRow("torus", 1, 1, "volume"), presetRow("cylinder", 1, 1, "volume")], deform: 0.05 },
+  },
+  {
+    id: "stretch", label: "Stretch-Tori", hint: "langgezogene Homeomorphismen",
+    data: { n_points: 192, auto_mix: false, composition: [presetRow("torus", 1, 3)], deform: 0.28, stretch: 0.7, rotate_jitter: 1, scale_jitter: 0.2 },
+  },
+  {
+    id: "noisy", label: "Noisy Tori", hint: "Rauschen + Verzerrung",
+    data: { n_points: 192, auto_mix: false, composition: [presetRow("torus", 1, 2)], deform: 0.25, stretch: 0.3, noise: 0.06 },
+  },
+  {
+    id: "auto-mix", label: "Auto-Mix", hint: "S¹ · S² · T² zufällig",
+    data: { n_points: 192, auto_mix: true, composition: [presetRow("circle", 1, 2), presetRow("sphere", 1, 2), presetRow("torus", 1, 2)], deform: 0.1, stretch: 0.15 },
+  },
+  {
+    id: "gallery", label: "Alles gemischt", hint: "1× jeder Typ",
+    data: { n_points: 320, auto_mix: false, composition: [presetRow("circle", 1, 1), presetRow("sphere", 1, 1), presetRow("torus", 1, 1), presetRow("ntorus", 1, 1, "surface", 2), presetRow("cylinder", 1, 1), presetRow("trefoil", 1, 1), presetRow("mobius", 1, 1)], deform: 0.12, stretch: 0.15 },
+  },
+];
+
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const fmt = (v, d = 3) => (v == null || !Number.isFinite(+v) ? "–" : (+v).toFixed(d));
 const fmtLoss = (v) => {
@@ -101,6 +148,9 @@ const state = {
   lastError: null,
   ws: null,
   wsRetry: 0,
+  focusSlot: null,
+  batchCache: [],
+  activePreset: null,
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -271,17 +321,20 @@ function hydrateForm() {
   setSlider("#rot-jitter", "#rot-val", cfg.data.rotate_jitter, true);
   setSlider("#scale-jitter", "#scale-val", cfg.data.scale_jitter, true);
   setSlider("#deform", "#deform-val", cfg.data.deform, true);
+  setSlider("#stretch", "#stretch-val", cfg.data.stretch ?? 0, true);
   setSlider("#noise", "#noise-val", cfg.data.noise, true);
 
   $("#optimizer").value = cfg.train.optimizer;
   $("#loss").value = cfg.train.loss;
   $("#lr").value = cfg.train.lr;
   $("#batch-size").value = cfg.train.batch_size;
+  $("#batch-size-quick").value = cfg.train.batch_size;
   $("#val-every").value = cfg.train.val_every;
   $("#val-size").value = cfg.train.val_size;
   $("#steps-per-sec").value = cfg.train.steps_per_sec;
   $("#weight-decay").value = cfg.train.weight_decay;
   $("#grad-clip").value = cfg.train.grad_clip;
+  $("#val-augment").checked = cfg.train.val_augment !== false;
 
   updateInDim();
   updateAutoMixUI();
@@ -314,6 +367,7 @@ function collectConfig() {
       n_points: clamp(toInt($("#n-points").value, 128), 32, 4096),
       noise: clamp(toFloat($("#noise").value, 0), 0, 0.3),
       deform: clamp(toFloat($("#deform").value, 0), 0, 1),
+      stretch: clamp(toFloat($("#stretch").value, 0), 0, 1),
       rotate_jitter: clamp(toFloat($("#rot-jitter").value, 1), 0, 1),
       scale_jitter: clamp(toFloat($("#scale-jitter").value, 0.15), 0, 1),
       seed: clamp(toInt($("#seed").value, 7), 0, 2147483647),
@@ -337,12 +391,22 @@ function collectConfig() {
       lr: clamp(toFloat($("#lr").value, 1e-3), 1e-8, 1),
       batch_size: clamp(toInt($("#batch-size").value, 32), 1, 512),
       val_every: clamp(toInt($("#val-every").value, 25), 1, 2000),
-      val_size: clamp(toInt($("#val-size").value, 192), 16, 2048),
+      val_size: clamp(toInt($("#val-size").value, 128), 16, 2048),
+      val_augment: $("#val-augment").checked,
       steps_per_sec: clamp(toFloat($("#steps-per-sec").value, 0), 0, 2000),
       weight_decay: clamp(toFloat($("#weight-decay").value, 0), 0, 0.1),
       grad_clip: clamp(toFloat($("#grad-clip").value, 1), 0, 100),
     },
   };
+}
+
+async function saveConfig(cfg) {
+  const res = await api("/api/config", cfg);
+  if (res.config) state.config = res.config;
+  if (res.snapshot) applySnapshot(res.snapshot);
+  updateInDim();
+  updateCompSummary();
+  return res;
 }
 
 async function pushConfig() {
@@ -353,12 +417,7 @@ async function pushConfig() {
   }
   state.pushing = true;
   try {
-    const cfg = collectConfig();
-    const res = await api("/api/config", cfg);
-    if (res.config) state.config = res.config;
-    if (res.snapshot) applySnapshot(res.snapshot);
-    updateInDim();
-    updateCompSummary();
+    await saveConfig(collectConfig());
   } catch (err) {
     toast(err.message || "Konfiguration ungültig", true);
   } finally {
@@ -370,6 +429,101 @@ async function pushConfig() {
   }
 }
 const pushConfigSoon = debounce(pushConfig, 180);
+
+function buildPresets() {
+  const grid = $("#preset-grid");
+  if (!grid) return;
+  grid.innerHTML = PRESETS.map((preset) => `
+    <button class="preset-btn ${state.activePreset === preset.id ? "active" : ""}" type="button" data-id="${preset.id}">
+      <strong>${esc(preset.label)}</strong>
+      <small>${esc(preset.hint)}</small>
+    </button>
+  `).join("");
+}
+
+async function applyPreset(id) {
+  const preset = PRESETS.find((entry) => entry.id === id);
+  if (!preset || !state.config) return;
+  const cfg = JSON.parse(JSON.stringify(state.config));
+  cfg.data = { ...cfg.data, ...preset.data };
+  state.config = cfg;
+  state.activePreset = id;
+  hydrateForm();
+  buildPresets();
+  try {
+    await saveConfig(cfg);
+    state.history = [];
+    state.lastStep = -1;
+    state.logs = [];
+    state.focusSlot = null;
+    const reset = await api("/api/session/reset", {});
+    applySnapshot(reset);
+    const started = await api("/api/session/start", {});
+    applySnapshot(started);
+    toast(`Datenset „${preset.label}“ geladen · Training läuft`);
+  } catch (err) {
+    toast(err.message || "Preset konnte nicht geladen werden", true);
+  }
+}
+
+async function saveModel() {
+  try {
+    const res = await fetch("/api/model/export");
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const data = await res.json(); detail = data.detail || detail; } catch (_) { /* ignore */ }
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : "topolab-model.topo.npz";
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+    $("#model-state").textContent = `gespeichert · ${new Date().toLocaleTimeString("de-DE")}`;
+    toast("Modell gespeichert");
+  } catch (err) {
+    toast(err.message || "Modell konnte nicht gespeichert werden", true);
+  }
+}
+
+async function loadModelFile(file) {
+  try {
+    const buffer = await file.arrayBuffer();
+    const res = await fetch("/api/model/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: buffer,
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const data = await res.json(); detail = data.detail || detail; } catch (_) { /* ignore */ }
+      throw new Error(detail);
+    }
+    const data = await res.json();
+    state.config = data.config;
+    state.backend = data.backend || state.backend;
+    state.history = Array.isArray(data.history) ? data.history : [];
+    state.lastStep = state.history.length ? Number(state.history[state.history.length - 1][0]) : -1;
+    state.sampleId = -1;
+    state.focusSlot = null;
+    state.logs = [];
+    state.activePreset = null;
+    hydrateForm();
+    buildPresets();
+    setBackend(state.backend);
+    applySnapshot(data.snapshot, { initial: true });
+    renderSampleLog();
+    $("#model-state").textContent = `geladen · ${file.name}`;
+    toast("Modell, Architektur und Verlauf geladen");
+  } catch (err) {
+    toast(err.message || "Modell konnte nicht geladen werden", true);
+  }
+}
 
 /* --------------------------------------------------------------- controls */
 function bindControls() {
@@ -470,13 +624,49 @@ function bindControls() {
   bindSlider("#rot-jitter", "#rot-val", true);
   bindSlider("#scale-jitter", "#scale-val", true);
   bindSlider("#deform", "#deform-val", true);
+  bindSlider("#stretch", "#stretch-val", true);
   bindSlider("#noise", "#noise-val", true);
+
+  $("#val-augment").addEventListener("change", () => pushConfig());
 
   ["optimizer", "loss", "lr", "batch-size", "val-every", "val-size", "steps-per-sec", "weight-decay", "grad-clip"].forEach((id) => {
     const el = document.getElementById(id);
     el.addEventListener("input", () => pushConfigSoon());
     el.addEventListener("change", () => pushConfigSoon.flush());
   });
+
+  $("#batch-size").addEventListener("input", () => {
+    $("#batch-size-quick").value = $("#batch-size").value;
+  });
+  $("#batch-size").addEventListener("change", () => {
+    $("#batch-size-quick").value = $("#batch-size").value;
+  });
+  $("#batch-size-quick").addEventListener("input", () => {
+    $("#batch-size").value = $("#batch-size-quick").value;
+    pushConfigSoon();
+  });
+  $("#batch-size-quick").addEventListener("change", () => {
+    $("#batch-size").value = $("#batch-size-quick").value;
+    pushConfigSoon.flush();
+  });
+
+  $("#btn-save-model").addEventListener("click", saveModel);
+  $("#model-file").addEventListener("change", (ev) => {
+    const file = ev.target.files?.[0];
+    if (file) loadModelFile(file);
+    ev.target.value = "";
+  });
+  $("#btn-batch-live").addEventListener("click", focusLive);
+  $("#preset-grid").addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".preset-btn");
+    if (btn) applyPreset(btn.dataset.id);
+  });
+  $("#batch-grid").addEventListener("click", (ev) => {
+    const card = ev.target.closest(".batch-card");
+    if (!card) return;
+    focusSlot(toInt(card.dataset.slot, 0));
+  });
+  buildPresets();
 
   $("#view-rotate").addEventListener("change", (ev) => {
     setViewerAutoRotate(ev.target.checked);
@@ -577,6 +767,7 @@ function applySnapshot(snapshot, opts = {}) {
     state.history = [];
     state.lastStep = -1;
     state.logs = [];
+    state.focusSlot = null;
   }
   if (snapshot.step < state.lastStep && !snapshot.reset) {
     state.history = [];
@@ -597,11 +788,26 @@ function applySnapshot(snapshot, opts = {}) {
   }
   if (!snapshot.error) state.lastError = null;
 
-  if (snapshot.sample && snapshot.sample.id !== state.sampleId) {
-    state.sampleId = snapshot.sample.id;
-    renderSample(snapshot.sample, snapshot);
-  } else if (snapshot.sample && snapshot.sample.id === state.sampleId && snapshot.sample.pred) {
-    updatePredictionOnly(snapshot.sample);
+  state.batchCache = Array.isArray(snapshot.batch) ? snapshot.batch : [];
+  renderBatch(state.batchCache, snapshot);
+
+  let hero = snapshot.sample;
+  let allowLog = true;
+  if (state.focusSlot != null) {
+    const focused = state.batchCache.find((item) => item.slot === state.focusSlot);
+    if (focused) {
+      hero = focused;
+      allowLog = false;
+    }
+  }
+  if (hero) {
+    const heroKey = String(hero.id);
+    if (heroKey !== state.sampleId) {
+      state.sampleId = heroKey;
+      renderSample(hero, snapshot, { log: allowLog, focus: state.focusSlot != null });
+    } else {
+      updatePredictionOnly(hero);
+    }
   }
 
   if (snapshot.reset) {
@@ -746,7 +952,7 @@ function renderChips(composition) {
   }).join("");
 }
 
-function renderSample(sample, snapshot) {
+function renderSample(sample, snapshot, opts = {}) {
   renderChips(sample.composition);
   viewerSetSample(sample);
 
@@ -765,11 +971,13 @@ function renderSample(sample, snapshot) {
   updatePredictionOnly(sample);
 
   const n = sample.points.length / 3;
-  $("#viewer-caption").textContent = `${fmtInt(n)} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}${viewerFallback ? " · 2D-Projektion" : ""}`;
-  $("#foot-sample").textContent = `#${sample.id} · ${fmtInt(n)} P.`;
-  $("#sample-title").textContent = `Probe #${sample.id}`;
+  const sourceN = sample.source_points || n;
+  const pointText = sourceN > n ? `${fmtInt(n)} von ${fmtInt(sourceN)}` : fmtInt(n);
+  $("#viewer-caption").textContent = `${pointText} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}${viewerFallback ? " · 2D-Projektion" : ""}`;
+  $("#foot-sample").textContent = `${opts.focus ? "Fokus" : "Probe"} · ${sample.slot ?? sample.id}`;
+  $("#sample-title").textContent = opts.focus ? `Fokus · Slot ${sample.slot}` : `Probe #${sample.id}`;
 
-  if (pred) {
+  if (pred && opts.log !== false) {
     const err = pred.reduce((acc, v, i) => acc + Math.abs(v - target[i]), 0);
     state.logs.unshift({
       step: snapshot?.step ?? state.snapshot?.step ?? 0,
@@ -812,6 +1020,167 @@ function renderSampleLog() {
       <span class="${row.error === 0 ? "log-ok" : "log-bad"}">${row.error === 0 ? "ok" : `Δ${row.error}`}</span>
     </div>`;
   }).join("");
+}
+
+/* ------------------------------------------------------------------- batch */
+function compositionSummary(composition) {
+  const counts = new Map();
+  for (const item of composition || []) {
+    let label = item.kind === "ntorus" ? `T${item.n === 1 ? "¹" : "²"}` : (item.short || item.label || item.kind);
+    if (item.mode === "volume") label += " vol";
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([label, count]) => (count > 1 ? `${count}× ${label}` : label))
+    .join(" · ");
+}
+
+function ensureBatchCards(grid, count) {
+  const empty = $(".empty-small", grid);
+  if (empty) empty.remove();
+  const cards = $$(".batch-card", grid);
+  while (cards.length > count) {
+    cards.pop().remove();
+  }
+  while (cards.length < count) {
+    const card = document.createElement("article");
+    card.className = "batch-card";
+    card.innerHTML = `
+      <canvas></canvas>
+      <div class="batch-body">
+        <div class="batch-comp"></div>
+        <div class="batch-betti"><span>Ziel</span><b class="b-target">–</b></div>
+        <div class="batch-betti pred"><span>Netz</span><b class="b-pred">–</b></div>
+        <div class="batch-err">wartet</div>
+      </div>`;
+    grid.appendChild(card);
+    cards.push(card);
+  }
+  return cards;
+}
+
+function renderBatch(batch, snapshot) {
+  const grid = $("#batch-grid");
+  if (!grid) return;
+  const total = snapshot?.batch_total ?? batch.length;
+  const truncated = !!snapshot?.batch_truncated;
+  const batchSize = state.config?.train?.batch_size ?? "–";
+  $("#batch-info").textContent = truncated
+    ? `Batch ${batchSize} · ${batch.length} von ${total}`
+    : `Batch ${batchSize} · ${batch.length} gezeigt`;
+  $("#batch-hint").textContent = truncated
+    ? `Aus Performance-Gründen werden die ersten ${batch.length} von ${total} Beispielen gezeigt. Pausiere, um in Ruhe zu inspizieren.`
+    : "Während des Trainings erscheinen hier alle Beispiele der aktuellen Batch – links die Struktur, rechts Ziel und Netz-Vorhersage. Klicke eine Karte für den Fokus im Hauptviewer.";
+  $("#btn-batch-live").classList.toggle("active", state.focusSlot == null);
+  if (!batch.length) {
+    grid.innerHTML = `<div class="empty-small">Noch keine Batch – Training starten.</div>`;
+    return;
+  }
+  const cards = ensureBatchCards(grid, batch.length);
+  cards.forEach((card, index) => {
+    const sample = batch[index];
+    if (!sample) return;
+    const target = sample.betti;
+    const pred = sample.pred_rounded;
+    const err = pred ? pred.reduce((sum, value, idx) => sum + Math.abs(value - target[idx]), 0) : null;
+    const summary = compositionSummary(sample.composition) || "leer";
+    const detail = (sample.composition || [])
+      .map((item) => `${item.label} (${item.mode}) b=(${item.betti.join(",")})`)
+      .join("\n");
+    card.dataset.slot = String(sample.slot ?? index);
+    card.title = detail;
+    card.classList.toggle("selected", state.focusSlot === sample.slot);
+    const comp = $(".batch-comp", card);
+    comp.textContent = summary;
+    comp.title = detail;
+    $(".b-target", card).textContent = `[${target.join(",")}]`;
+    $(".b-pred", card).textContent = pred ? `[${pred.join(",")}]` : "–";
+    const error = $(".batch-err", card);
+    error.textContent = err == null ? "wartet" : err === 0 ? "ok" : `Δ ${err}`;
+    error.className = `batch-err ${err == null ? "" : err === 0 ? "ok" : "no"}`;
+    const canvas = $("canvas", card);
+    if (canvas) drawMiniSample(canvas, sample);
+  });
+}
+
+function drawMiniSample(canvas, sample) {
+  const width = Math.max(48, canvas.clientWidth || 102);
+  const height = Math.max(48, canvas.clientHeight || 102);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = Math.round(width * dpr);
+  const bh = Math.round(height * dpr);
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw;
+    canvas.height = bh;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const count = Math.floor((sample.points?.length || 0) / 3);
+  if (!count) return;
+  const cx = width / 2;
+  const cy = height / 2;
+  const base = Math.min(width, height);
+  const yaw = 0.7;
+  const pitch = -0.36;
+  const cyaw = Math.cos(yaw);
+  const syaw = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const cam = 3.15;
+  const projected = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const x = sample.points[i * 3];
+    const y = sample.points[i * 3 + 1];
+    const z = sample.points[i * 3 + 2];
+    const x1 = x * cyaw - z * syaw;
+    const z1 = x * syaw + z * cyaw;
+    const y1 = y * cp - z1 * sp;
+    const z2 = y * sp + z1 * cp;
+    const persp = 1.0 / Math.max(0.55, cam - z2 * 0.8);
+    const scale = base * 0.68 * persp;
+    projected[i] = {
+      x: cx + x1 * scale,
+      y: cy - y1 * scale,
+      z: z2,
+      persp,
+      lab: sample.labels?.[i] ?? 0,
+    };
+  }
+  projected.sort((a, b) => a.z - b.z);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const point of projected) {
+    const sprite = pointSprite(PALETTE[point.lab % PALETTE.length]);
+    const radius = Math.max(0.85, base * 0.026 * point.persp * 1.9);
+    const alpha = clamp(0.34 + 0.66 * (1 - (point.z + 1.4) / 2.8), 0.2, 1);
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sprite, point.x - radius, point.y - radius, radius * 2, radius * 2);
+  }
+  ctx.restore();
+}
+
+function focusSlot(slot) {
+  if (state.focusSlot === slot) {
+    focusLive();
+    return;
+  }
+  state.focusSlot = slot;
+  const item = state.batchCache.find((sample) => sample.slot === slot);
+  if (item) {
+    state.sampleId = String(item.id);
+    renderSample(item, state.snapshot, { log: false, focus: true });
+  }
+  renderBatch(state.batchCache, state.snapshot);
+}
+
+function focusLive() {
+  state.focusSlot = null;
+  if (state.snapshot?.sample) {
+    state.sampleId = String(state.snapshot.sample.id);
+    renderSample(state.snapshot.sample, state.snapshot, { log: true });
+  }
+  renderBatch(state.batchCache, state.snapshot);
 }
 
 /* ------------------------------------------------------------------- chart */
@@ -1211,20 +1580,6 @@ function initViewer() {
   grid.material.depthWrite = false;
   scene.add(grid);
 
-  const halo = new THREE.Mesh(
-    new THREE.SphereGeometry(1.06, 28, 18),
-    new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.035, depthWrite: false })
-  );
-  scene.add(halo);
-
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(1.55, 0.0025, 6, 120),
-    new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.24, depthWrite: false })
-  );
-  ring.rotation.x = Math.PI / 2;
-  ring.position.y = -1.6;
-  scene.add(ring);
-
   const material = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -1272,7 +1627,7 @@ function initViewer() {
 
   viewer = {
     mode: "3d",
-    renderer, scene, camera, controls, grid, halo, ring, points, material,
+    renderer, scene, camera, controls, grid, points, material,
     geometry, flash: 0, pointScale: 1.25, sizeScale: 1, lastTime: performance.now(),
   };
 
@@ -1439,9 +1794,6 @@ function loop(now) {
     if (viewer.mode === "3d") {
       viewer.material.uniforms.uFlash.value = viewer.flash;
       viewer.controls.update();
-      viewer.halo.rotation.y += dt * 0.035;
-      viewer.halo.rotation.x = Math.sin(now * 0.00013) * 0.12;
-      viewer.ring.material.opacity = 0.18 + Math.sin(now * 0.0011) * 0.06;
       viewer.renderer.render(viewer.scene, viewer.camera);
     } else {
       if (viewer.autoRotate) viewer.yaw += dt * 0.33;

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import threading
 import time
 from collections import deque
@@ -56,6 +58,7 @@ class TrainingSession:
             self.config.data, np.random.default_rng(self.config.data.seed + 17), augment=True
         )
         self._sample_pred: np.ndarray | None = None
+        self._batch: list[tuple[dict[str, Any], np.ndarray | None]] = [(self._sample, None)]
 
     # ------------------------------------------------------------------ setup
     def set_emit(self, callback: Callable[[dict[str, Any]], None]) -> None:
@@ -91,6 +94,7 @@ class TrainingSession:
                 )
                 self._sample_pred = None
                 self._sample_id += 1
+                self._batch = [(self._sample, None)]
             self.running = True
             self.error = None
             self._last_emit = 0.0
@@ -140,6 +144,7 @@ class TrainingSession:
             )
             self._sample_pred = None
             self._sample_id += 1
+            self._batch = [(self._sample, None)]
         payload = self._payload("delta")
         self._emit(payload)
         return payload
@@ -162,6 +167,7 @@ class TrainingSession:
             self._sample = sample
             self._sample_pred = pred
             self._sample_id += 1
+            self._batch = [(sample, pred)]
         payload = self._payload("delta")
         self._emit(payload)
         return payload
@@ -171,10 +177,13 @@ class TrainingSession:
             old = self.config
             arch_changed = old.data.n_points != cfg.data.n_points or old.net != cfg.net
             data_changed = old.data != cfg.data
-            val_size_changed = old.train.val_size != cfg.train.val_size
+            val_config_changed = (
+                old.train.val_size != cfg.train.val_size
+                or old.train.val_augment != cfg.train.val_augment
+            )
             self.config = cfg
             self._config_rev += 1
-            if data_changed or val_size_changed:
+            if data_changed or val_config_changed:
                 self._data_rev += 1
                 self._val_dirty = True
                 if old.data.seed != cfg.data.seed:
@@ -232,6 +241,7 @@ class TrainingSession:
         self.needs_restart = False
         self._sample_pred = None
         self._sample_id += 1
+        self._batch = []
 
     def _refresh_preview(self) -> None:
         with self._lock:
@@ -252,21 +262,20 @@ class TrainingSession:
             self._sample = sample
             self._sample_pred = pred
             self._sample_id += 1
+            self._batch = [(sample, pred)]
 
     def _generate_batch(
         self, cfg: AppConfig, batch_size: int
-    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
         x = np.empty((batch_size, cfg.input_dim), dtype=np.float32)
         y = np.empty((batch_size, cfg.output_dim), dtype=np.float32)
-        first: dict[str, Any] | None = None
+        samples: list[dict[str, Any]] = []
         for idx in range(batch_size):
             sample = generate_sample(cfg.data, self._rng, augment=True)
             x[idx] = sample["points"].reshape(-1)
             y[idx] = sample["betti"]
-            if idx == 0:
-                first = sample
-        assert first is not None
-        return x, y, first
+            samples.append(sample)
+        return x, y, samples
 
     def _ensure_val(self, cfg: AppConfig) -> tuple[np.ndarray, np.ndarray]:
         with self._lock:
@@ -277,7 +286,7 @@ class TrainingSession:
         x = np.empty((cfg.train.val_size, cfg.input_dim), dtype=np.float32)
         y = np.empty((cfg.train.val_size, cfg.output_dim), dtype=np.float32)
         for idx in range(cfg.train.val_size):
-            sample = generate_sample(cfg.data, rng, augment=True)
+            sample = generate_sample(cfg.data, rng, augment=cfg.train.val_augment)
             x[idx] = sample["points"].reshape(-1)
             y[idx] = sample["betti"]
         with self._lock:
@@ -327,7 +336,7 @@ class TrainingSession:
             n_points = cfg.data.n_points
             batch_size = cfg.train.batch_size
         val_x, val_y = self._ensure_val(cfg)
-        x, y, sample = self._generate_batch(cfg, batch_size)
+        x, y, samples = self._generate_batch(cfg, batch_size)
 
         with self._lock:
             if (
@@ -344,7 +353,7 @@ class TrainingSession:
                 )
             self.step += 1
             self.train_loss = float(loss)
-            self._sample = sample
+            self._sample = samples[0]
             self._sample_id += 1
 
             pred = self.model.predict(x)
@@ -353,6 +362,9 @@ class TrainingSession:
             rounded = np.maximum(np.floor(pred + 0.5), 0.0)
             self.exact = float(np.mean(np.all(rounded == y, axis=1)))
             self._sample_pred = pred[0].copy()
+            self._batch = [
+                (sample, pred[idx].copy()) for idx, sample in enumerate(samples)
+            ]
 
             val_entry = None
             if self.step % cfg.train.val_every == 0:
@@ -390,26 +402,194 @@ class TrainingSession:
             except Exception:
                 pass
 
-    def _public_sample(self) -> dict[str, Any] | None:
-        sample = self._sample
+    def _public_sample(
+        self,
+        sample: dict[str, Any] | None,
+        pred: np.ndarray | None,
+        sample_id: int | str,
+        max_points: int | None = None,
+    ) -> dict[str, Any] | None:
         if sample is None:
             return None
-        pred = self._sample_pred
+        points = sample["points"]
+        labels = sample["labels"]
+        source_points = int(len(points))
+        if max_points is not None and len(points) > max_points:
+            idx = np.linspace(0, len(points) - 1, int(max_points)).astype(int)
+            points = points[idx]
+            labels = labels[idx]
         pred_list = None
         rounded_list = None
         if pred is not None and not self.needs_restart and np.all(np.isfinite(pred)):
             pred_list = [round(float(v), 4) for v in pred]
             rounded_list = [int(max(0.0, np.floor(float(v) + 0.5))) for v in pred]
         return {
-            "id": int(self._sample_id),
-            "points": [round(float(v), 4) for v in sample["points"].reshape(-1)],
-            "labels": sample["labels"].astype(int).tolist(),
+            "id": sample_id,
+            "points": [round(float(v), 4) for v in points.reshape(-1)],
+            "labels": labels.astype(int).tolist(),
+            "source_points": source_points,
             "composition": sample["composition"],
             "betti": [int(v) for v in sample["betti"]],
             "pred": pred_list,
             "pred_rounded": rounded_list,
             "instances": int(sample["instances"]),
         }
+
+    def _public_batch(self) -> list[dict[str, Any]]:
+        if not self._batch:
+            return []
+        items = self._batch[:64]
+        per_points = max(48, min(192, 24000 // max(1, len(items))))
+        out: list[dict[str, Any]] = []
+        for idx, (sample, pred) in enumerate(items):
+            public = self._public_sample(
+                sample, pred, f"{self.step}:{idx}", max_points=per_points
+            )
+            if public is not None:
+                public["slot"] = idx
+                out.append(public)
+        return out
+
+    def export_model_bytes(self) -> tuple[bytes, str]:
+        with self._lock:
+            if self.model is None:
+                raise ValueError("Es gibt noch kein Modell zum Speichern.")
+            arrays = [
+                np.asarray(array, dtype=np.float32) for array in self.model.export_arrays()
+            ]
+            history = [list(entry) for entry in self.history][-4000:]
+            meta = {
+                "format": "topolab-model",
+                "version": 1,
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "arch": self.arch,
+                "activation": self.config.net.activation,
+                "config": self.config.model_dump(),
+                "step": int(self.step),
+                "train_loss": self.train_loss,
+                "val_loss": self.val_loss,
+                "best_val": self.best_val,
+                "mae": [float(v) for v in self.mae],
+                "exact": float(self.exact),
+                "history": history,
+            }
+        buffer = io.BytesIO()
+        payload = {f"param_{idx}": array for idx, array in enumerate(arrays)}
+        payload["meta"] = np.array(json.dumps(meta, ensure_ascii=False))
+        np.savez_compressed(buffer, **payload)
+        filename = f"topolab-{time.strftime('%Y%m%d-%H%M%S')}.topo.npz"
+        return buffer.getvalue(), filename
+
+    def import_model_bytes(self, data: bytes) -> dict[str, Any]:
+        try:
+            with np.load(io.BytesIO(data), allow_pickle=False) as archive:
+                if "meta" not in archive:
+                    raise ValueError("Meta-Daten fehlen")
+                meta = json.loads(str(archive["meta"].item()))
+                if meta.get("format") != "topolab-model":
+                    raise ValueError("Unbekanntes Modellformat")
+                array_names = sorted(
+                    (name for name in archive.files if name.startswith("param_")),
+                    key=lambda name: int(name.split("_", 1)[1]),
+                )
+                arrays = [archive[name].copy() for name in array_names]
+        except Exception as exc:
+            raise ValueError(f"Modell konnte nicht gelesen werden: {exc}") from exc
+
+        try:
+            arch = dict(meta["arch"])
+            activation = str(meta.get("activation") or arch.get("activation") or "relu")
+            widths = [int(w) for w in arch["widths"]]
+            mode = str(arch.get("mode") or "flatten")
+            if mode not in ("deepsets", "flatten"):
+                raise ValueError(f"Unbekannter Encoder: {mode}")
+            encoder_width = int(arch.get("encoder_width", 0))
+            n_points = int(arch.get("n_points") or 0)
+            saved_config = meta.get("config")
+            if saved_config:
+                cfg = AppConfig.model_validate(saved_config)
+            else:
+                cfg = self.config.model_copy(deep=True)
+            if not n_points:
+                n_points = int(cfg.data.n_points)
+            arch = {
+                "mode": mode,
+                "widths": widths,
+                "encoder_width": encoder_width,
+                "n_points": n_points,
+            }
+            cfg.data.n_points = n_points
+            cfg.net.encoder = mode
+            cfg.net.encoder_width = max(8, encoder_width or 64)
+            cfg.net.activation = activation
+            cfg.net.arch_mode = "manual"
+            cfg.net.manual_widths = [int(w) for w in widths[1:-1]]
+            cfg = AppConfig.model_validate(cfg.model_dump())
+            model = make_model(arch, activation, 0)
+            model.import_arrays(arrays)
+            model.set_optimizer(cfg.train.optimizer)
+            model.set_train_params(cfg.train.lr, cfg.train.weight_decay)
+        except Exception as exc:
+            raise ValueError(f"Modell passt nicht zur Architektur: {exc}") from exc
+
+        def finite(value: Any) -> float | None:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            return number if np.isfinite(number) else None
+
+        history: deque[tuple[int, float, float | None, float, float]] = deque(maxlen=12000)
+        for entry in meta.get("history") or []:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+                continue
+            train = finite(entry[1])
+            mae = finite(entry[3])
+            exact = finite(entry[4])
+            if train is None or mae is None or exact is None:
+                continue
+            history.append((int(entry[0]), train, finite(entry[2]), mae, exact))
+
+        with self._lock:
+            self.config = cfg
+            self.model = model
+            self.arch = {
+                **arch,
+                "activation": activation,
+                "params": int(model.num_params),
+                "backend": "PyTorch" if TORCH_AVAILABLE else "NumPy",
+            }
+            self.running = False
+            self.needs_restart = False
+            self.error = None
+            self.step = int(meta.get("step") or (history[-1][0] if history else 0))
+            self.train_loss = finite(meta.get("train_loss"))
+            self.val_loss = finite(meta.get("val_loss"))
+            self.best_val = finite(meta.get("best_val"))
+            mae = np.asarray(meta.get("mae") or [0.0, 0.0, 0.0], dtype=np.float64)
+            self.mae = mae if mae.size == 3 else np.zeros(3, dtype=np.float64)
+            self.exact = finite(meta.get("exact")) or 0.0
+            self.sps = 0.0
+            self.history = history
+            self._last_sent_step = max(
+                self.step, history[-1][0] if history else -1
+            )
+            self._reset_flag = False
+            self._config_rev += 1
+            self._data_rev += 1
+            self._val_x = None
+            self._val_y = None
+            self._val_dirty = True
+            self._step_times.clear()
+            self._rng = np.random.default_rng(cfg.data.seed)
+            self._sample = generate_sample(
+                cfg.data, np.random.default_rng(cfg.data.seed + 404), augment=True
+            )
+            self._sample_pred = None
+            self._sample_id += 1
+            self._batch = [(self._sample, None)]
+        self._emit(self._payload("none"))
+        return self.state()
 
     def _payload(self, history_mode: str = "delta") -> dict[str, Any]:
         with self._lock:
@@ -444,7 +624,10 @@ class TrainingSession:
                 "sps": round(float(self.sps), 2) if self.running else 0.0,
                 "lr": float(self.config.train.lr),
                 "arch": self.arch,
-                "sample": self._public_sample(),
+                "sample": self._public_sample(self._sample, self._sample_pred, self._sample_id),
+                "batch": self._public_batch(),
+                "batch_total": len(self._batch),
+                "batch_truncated": len(self._batch) > 64,
                 "history": entries,
                 "reset": bool(reset),
                 "error": self.error,
