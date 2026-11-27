@@ -462,6 +462,15 @@ def generate_sample(
         if augment and cfg.scale_jitter > 0:
             factor = 1.0 + float(rng.uniform(-cfg.scale_jitter, cfg.scale_jitter))
             pts = pts * max(0.2, factor)
+        if augment and cfg.stretch > 0:
+            # An invertible anisotropic scaling is a homeomorphism: a torus may
+            # become long and thin without changing its Betti numbers.
+            axis = _random_axis(rng)
+            basis = _axis_angle_rotation(axis, float(rng.uniform(0.0, TAU)))
+            factor = 1.0 + 2.8 * float(cfg.stretch) * float(rng.uniform(0.25, 1.0))
+            inv = 1.0 / sqrt(factor)
+            diag = np.diag([factor, inv, inv])
+            pts = pts @ (basis @ diag @ basis.T).T
         clouds.append(pts)
         radii.append(_bounding_radius(inst, pts))
 

@@ -46,6 +46,7 @@ class DataConfig(BaseModel):
     n_points: int = Field(128, ge=32, le=4096)
     noise: float = Field(0.0, ge=0.0, le=0.3)
     deform: float = Field(0.0, ge=0.0, le=1.0)
+    stretch: float = Field(0.0, ge=0.0, le=1.0)
     rotate_jitter: float = Field(1.0, ge=0.0, le=1.0)
     scale_jitter: float = Field(0.15, ge=0.0, le=1.0)
     seed: int = Field(7, ge=0, le=2**31 - 1)
@@ -101,6 +102,7 @@ class TrainConfig(BaseModel):
     loss: LossKind = "mse"
     val_every: int = Field(25, ge=1, le=2000)
     val_size: int = Field(128, ge=16, le=2048)
+    val_augment: bool = True
     steps_per_sec: float = Field(0.0, ge=0.0, le=2000.0)
     weight_decay: float = Field(0.0, ge=0.0, le=0.1)
     grad_clip: float = Field(1.0, ge=0.0, le=100.0)

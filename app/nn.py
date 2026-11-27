@@ -230,6 +230,20 @@ class NumpyFlat(_NumpyBase):
     def predict(self, x: np.ndarray) -> np.ndarray:
         return self._forward(np.asarray(x, dtype=np.float32))[0]
 
+    def export_arrays(self) -> list[np.ndarray]:
+        return [p.copy() for p in self.params]
+
+    def import_arrays(self, arrays: list[np.ndarray]) -> None:
+        if len(arrays) != len(self.params):
+            raise ValueError(
+                f"Modell hat {len(self.params)} Parameter-Arrays, Datei enthält {len(arrays)}"
+            )
+        for param, array in zip(self.params, arrays):
+            array = np.asarray(array, dtype=np.float32)
+            if tuple(array.shape) != tuple(param.shape):
+                raise ValueError(f"Shape-Mismatch: {array.shape} != {param.shape}")
+            param[...] = array
+
     def eval_loss(self, x: np.ndarray, y: np.ndarray, kind: str) -> float:
         loss, _ = _loss(self.predict(x), np.asarray(y, dtype=np.float32), kind)
         return loss
@@ -304,6 +318,20 @@ class NumpyDeepSets(_NumpyBase):
 
     def predict(self, x: np.ndarray) -> np.ndarray:
         return self._forward(np.asarray(x, dtype=np.float32))[0]
+
+    def export_arrays(self) -> list[np.ndarray]:
+        return [p.copy() for p in self.params]
+
+    def import_arrays(self, arrays: list[np.ndarray]) -> None:
+        if len(arrays) != len(self.params):
+            raise ValueError(
+                f"Modell hat {len(self.params)} Parameter-Arrays, Datei enthält {len(arrays)}"
+            )
+        for param, array in zip(self.params, arrays):
+            array = np.asarray(array, dtype=np.float32)
+            if tuple(array.shape) != tuple(param.shape):
+                raise ValueError(f"Shape-Mismatch: {array.shape} != {param.shape}")
+            param[...] = array
 
     def eval_loss(self, x: np.ndarray, y: np.ndarray, kind: str) -> float:
         loss, _ = _loss(self.predict(x), np.asarray(y, dtype=np.float32), kind)
@@ -453,6 +481,29 @@ if TORCH_AVAILABLE:  # pragma: no branch
             if self.mode == "deepsets":
                 tensor = tensor.view(-1, self.n_points, 3)
             return tensor
+
+        def export_arrays(self) -> list[np.ndarray]:
+            arrays: list[np.ndarray] = []
+            for name, param in self.model.named_parameters():
+                value = param.detach().cpu().numpy()
+                if name.endswith("weight"):
+                    value = value.T
+                arrays.append(value.astype(np.float32, copy=True))
+            return arrays
+
+        def import_arrays(self, arrays: list[np.ndarray]) -> None:
+            named = list(self.model.named_parameters())
+            if len(arrays) != len(named):
+                raise ValueError(
+                    f"Modell hat {len(named)} Parameter-Arrays, Datei enthält {len(arrays)}"
+                )
+            for (name, param), array in zip(named, arrays):
+                array = np.asarray(array, dtype=np.float32)
+                if name.endswith("weight"):
+                    array = array.T
+                if tuple(array.shape) != tuple(param.shape):
+                    raise ValueError(f"Shape-Mismatch bei {name}: {array.shape} != {tuple(param.shape)}")
+                param.data.copy_(torch.from_numpy(array))
 
         def predict(self, x: np.ndarray) -> np.ndarray:
             self.model.eval()
