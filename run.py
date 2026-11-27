@@ -261,23 +261,30 @@ def _bootstrap() -> None:
                 "Für einen neuen Versuch .venv/.torch_import_failed löschen."
             )
 
+    ripser_marker = VENV / ".no_ripser"
     if not _is_musl() and not _has_module(python, "ripser"):
-        _log("Installiere TDA-Abhängigkeit ripser (einmalig, uv-cache) ...")
-        try:
-            _run(
-                [
-                    uv,
-                    "pip",
-                    "install",
-                    "--no-config",
-                    "--python",
-                    str(python),
-                    "ripser>=0.6,<1",
-                ],
-                show_log=False,
-            )
-        except SystemExit:
-            _log("ripser nicht verfügbar - TDA-Ansicht bleibt deaktiviert.")
+        if ripser_marker.exists():
+            _log("TDA bleibt deaktiviert (ripser-Marker). Für neuen Versuch .no_ripser löschen.")
+        else:
+            _log("Installiere TDA-Abhängigkeit ripser (einmalig, uv-cache) ...")
+            try:
+                _run(
+                    [
+                        uv,
+                        "pip",
+                        "install",
+                        "--no-config",
+                        "--python",
+                        str(python),
+                        "ripser>=0.6,<1",
+                    ],
+                    show_log=False,
+                )
+            except SystemExit:
+                ripser_marker.write_text("install failed\n", encoding="utf-8")
+                _log("ripser nicht verfügbar - TDA-Ansicht bleibt deaktiviert.")
+            if _has_module(python, "ripser"):
+                ripser_marker.unlink(missing_ok=True)
 
     env = os.environ.copy()
     env[MARK] = "1"
