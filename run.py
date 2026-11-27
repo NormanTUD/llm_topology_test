@@ -55,11 +55,15 @@ def _run(
     show_log: bool = True,
 ) -> None:
     _append_log("\n$ " + " ".join(map(str, cmd)) + "\n")
+    run_env = os.environ.copy()
+    run_env.setdefault("UV_LINK_MODE", "copy")
+    if env:
+        run_env.update(env)
     if quiet:
         with LOG.open("a", encoding="utf-8") as fh:
-            proc = subprocess.run(cmd, cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT)
+            proc = subprocess.run(cmd, cwd=ROOT, env=run_env, stdout=fh, stderr=subprocess.STDOUT)
     else:
-        proc = subprocess.run(cmd, cwd=ROOT, env=env)
+        proc = subprocess.run(cmd, cwd=ROOT, env=run_env)
     if proc.returncode != 0:
         if show_log:
             tail = ""
@@ -105,22 +109,46 @@ def _has_module(python: Path, module: str) -> bool:
     ).returncode == 0
 
 
+def _venv_python_ok(python: Path) -> bool:
+    try:
+        proc = subprocess.run(
+            [str(python), "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        return proc.returncode == 0 and proc.stdout.strip() in ("3.11", "3.12", "3.13")
+    except Exception:
+        return False
+
+
 def _is_musl() -> bool:
     return bool(glob.glob("/lib/ld-musl-*.so.1") or glob.glob("/lib64/ld-musl-*.so.1"))
 
 
 def _bootstrap() -> None:
+    try:
+        LOG.write_text("", encoding="utf-8")
+    except OSError:
+        pass
     uv = _ensure_uv()
     python = _venv_python()
+    if python is not None and not _venv_python_ok(python):
+        _log("Bestehende Umgebung ist unbrauchbar - wird ersetzt ...")
+        python = None
     if python is None:
-        _log("Erstelle Python-Umgebung (3.12) ...")
-        _run([uv, "venv", "--python", "3.12", str(VENV)])
+        if VENV.exists():
+            _log("Entferne unvollständige Python-Umgebung ...")
+            _run([uv, "venv", "--clear", "--no-project", "--no-config", "--python", "3.12", str(VENV)])
+        else:
+            _log("Erstelle Python-Umgebung (3.12) ...")
+            _run([uv, "venv", "--no-project", "--no-config", "--python", "3.12", str(VENV)])
         python = _venv_python()
     if python is None:
         raise SystemExit("[topo-lab] venv konnte nicht erstellt werden.")
 
     _log("Synchronisiere Abhängigkeiten ...")
-    _run([uv, "pip", "install", "--python", str(python), "-e", str(ROOT)])
+    _run([uv, "pip", "install", "--no-config", "--python", str(python), "-e", str(ROOT)])
 
     torch_marker = VENV / ".musl_no_torch"
     if _is_musl():
@@ -138,6 +166,7 @@ def _bootstrap() -> None:
                     uv,
                     "pip",
                     "install",
+                    "--no-config",
                     "--python",
                     str(python),
                     "torch>=2.5",

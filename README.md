@@ -24,6 +24,10 @@ Beim ersten Start passiert automatisch:
 4. Der Prozess re-executed sich unsichtbar in die verwaltete Umgebung und
    startet den Server auf <http://127.0.0.1:8000>.
 
+Falls bereits eine unvollständige `.venv` herumliegt, wird sie automatisch
+ersetzt. `uv` läuft mit `--no-project`/`--no-config`, damit fremde
+Parent-`pyproject.toml`-Dateien den Start nicht blockieren.
+
 Nützliche Flags:
 
 ```bash
