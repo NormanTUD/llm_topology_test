@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from app.config import DataConfig, NetConfig, ShapeRow
+from app.config import AppConfig, DataConfig, NetConfig, ShapeRow, TrainConfig
 from app.nn import NumpyDeepSets, NumpyFlat, make_model, sample_architecture
 from app.shapes import (
     ShapeInstance,
@@ -86,6 +86,16 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual(result["betti"].tolist(), [2.0, 4.0, 2.0])
         self.assertTrue(np.isfinite(result["points"]).all())
 
+    def test_stretch_is_a_homeomorphism(self):
+        rows = [ShapeRow(type="torus", count_min=2, count_max=2)]
+        clean = sample(rows, n=128, seed=8)
+        stretched = sample(rows, n=128, seed=8, stretch=1.0, deform=0.35)
+        self.assertEqual(clean["betti"].tolist(), stretched["betti"].tolist())
+        self.assertTrue(np.isfinite(stretched["points"]).all())
+        self.assertGreater(
+            float(np.max(np.abs(clean["points"] - stretched["points"]))), 0.01
+        )
+
     def test_disjoint_placement(self):
         instances = [
             ShapeInstance(kind="sphere", mode="surface", size=0.4, betti=(1, 0, 1))
@@ -147,6 +157,50 @@ class ModelTests(unittest.TestCase):
                 last = model.train_batch(inp, y, "mse", 1.0)
             self.assertLess(last, first * 0.6, f"{mode} loss did not decrease")
 
+    def test_model_export_import_roundtrip(self):
+        cfg = AppConfig(
+            data=DataConfig(
+                composition=[ShapeRow(type="torus", count_min=2, count_max=2)],
+                n_points=64,
+                seed=12,
+            ),
+            net=NetConfig(
+                encoder="deepsets",
+                encoder_width=16,
+                arch_mode="manual",
+                manual_widths=[32, 16],
+                activation="tanh",
+            ),
+            train=TrainConfig(batch_size=8, val_size=16, val_every=4, steps_per_sec=30),
+        )
+        source = TrainingSession()
+        source.set_emit(lambda payload: None)
+        source.apply_config(cfg)
+        source.start()
+        deadline = time.time() + 20
+        while source.step < 8 and time.time() < deadline:
+            time.sleep(0.05)
+        source.pause()
+        fixed = generate_sample(cfg.data, np.random.default_rng(999), augment=True)
+        with source._lock:
+            before = source.model.predict(fixed["points"].reshape(1, -1))[0]
+        data, filename = source.export_model_bytes()
+        self.assertTrue(filename.endswith(".topo.npz"))
+        self.assertGreater(len(data), 1000)
+
+        target = TrainingSession()
+        target.set_emit(lambda payload: None)
+        state = target.import_model_bytes(data)
+        with target._lock:
+            after = target.model.predict(fixed["points"].reshape(1, -1))[0]
+        self.assertEqual(state["snapshot"]["arch"]["mode"], "deepsets")
+        self.assertEqual(state["snapshot"]["arch"]["widths"], [32, 32, 16, 3])
+        self.assertGreaterEqual(state["snapshot"]["step"], 8)
+        self.assertTrue(len(state["history"]) > 0)
+        self.assertLess(float(np.max(np.abs(before - after))), 1e-6)
+        source.shutdown()
+        target.shutdown()
+
     def test_deepsets_gradient(self):
         rng = np.random.default_rng(0)
         x = rng.normal(size=(4, 6, 3)).astype(np.float32)
@@ -199,8 +253,6 @@ class TrainerSmokeTest(unittest.TestCase):
         session = TrainingSession()
         messages = []
         session.set_emit(messages.append)
-        from app.config import AppConfig, TrainConfig
-
         session.apply_config(
             AppConfig(
                 data=cfg,
@@ -218,6 +270,10 @@ class TrainerSmokeTest(unittest.TestCase):
         payload = session._payload("delta")
         self.assertIn("sample", payload)
         self.assertEqual(payload["arch"]["mode"], "deepsets")
+        self.assertEqual(len(payload["batch"]), 4)
+        self.assertEqual(payload["batch_total"], 4)
+        self.assertIn("points", payload["batch"][0])
+        self.assertIn("betti", payload["batch"][0])
         session.shutdown()
 
 

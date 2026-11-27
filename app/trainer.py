@@ -315,7 +315,7 @@ class TrainingSession:
                 now = time.perf_counter()
                 due = False
                 with self._lock:
-                    due = self.running and now - self._last_emit >= 0.30
+                    due = self.running and now - self._last_emit >= 0.40
                 if due:
                     self._emit(self._payload("delta"))
                     with self._lock:
@@ -439,7 +439,7 @@ class TrainingSession:
         if not self._batch:
             return []
         items = self._batch[:64]
-        per_points = max(48, min(192, 24000 // max(1, len(items))))
+        per_points = max(40, min(128, 16000 // max(1, len(items))))
         out: list[dict[str, Any]] = []
         for idx, (sample, pred) in enumerate(items):
             public = self._public_sample(
@@ -585,9 +585,12 @@ class TrainingSession:
             self._sample = generate_sample(
                 cfg.data, np.random.default_rng(cfg.data.seed + 404), augment=True
             )
-            self._sample_pred = None
+            try:
+                self._sample_pred = model.predict(self._sample["points"].reshape(1, -1))[0]
+            except Exception:
+                self._sample_pred = None
             self._sample_id += 1
-            self._batch = [(self._sample, None)]
+            self._batch = [(self._sample, self._sample_pred)]
         self._emit(self._payload("none"))
         return self.state()
 

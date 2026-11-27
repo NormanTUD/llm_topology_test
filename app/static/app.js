@@ -151,6 +151,7 @@ const state = {
   focusSlot: null,
   batchCache: [],
   activePreset: null,
+  lastMiniDraw: 0,
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -482,8 +483,10 @@ async function saveModel() {
     const link = document.createElement("a");
     link.href = url;
     link.download = filename;
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
     $("#model-state").textContent = `gespeichert · ${new Date().toLocaleTimeString("de-DE")}`;
     toast("Modell gespeichert");
   } catch (err) {
@@ -789,6 +792,12 @@ function applySnapshot(snapshot, opts = {}) {
   if (!snapshot.error) state.lastError = null;
 
   state.batchCache = Array.isArray(snapshot.batch) ? snapshot.batch : [];
+  if (
+    state.focusSlot != null
+    && !state.batchCache.some((item) => item.slot === state.focusSlot)
+  ) {
+    state.focusSlot = null;
+  }
   renderBatch(state.batchCache, snapshot);
 
   let hero = snapshot.sample;
@@ -1026,7 +1035,9 @@ function renderSampleLog() {
 function compositionSummary(composition) {
   const counts = new Map();
   for (const item of composition || []) {
-    let label = item.kind === "ntorus" ? `T${item.n === 1 ? "¹" : "²"}` : (item.short || item.label || item.kind);
+    let label = item.kind === "ntorus"
+      ? `n-T${item.n === 1 ? "¹" : "²"}`
+      : (item.short || item.label || item.kind);
     if (item.mode === "volume") label += " vol";
     counts.set(label, (counts.get(label) || 0) + 1);
   }
@@ -1065,9 +1076,14 @@ function renderBatch(batch, snapshot) {
   const total = snapshot?.batch_total ?? batch.length;
   const truncated = !!snapshot?.batch_truncated;
   const batchSize = state.config?.train?.batch_size ?? "–";
+  const shown = batch.length;
+  const targetSize = Number(batchSize);
+  const stale = !truncated && Number.isFinite(targetSize) && shown !== targetSize;
   $("#batch-info").textContent = truncated
-    ? `Batch ${batchSize} · ${batch.length} von ${total}`
-    : `Batch ${batchSize} · ${batch.length} gezeigt`;
+    ? `Batch ${batchSize} · ${shown} von ${total}`
+    : stale
+      ? `Batch ${batchSize} · ${shown} aus letzter Batch`
+      : `Batch ${batchSize} · ${shown} gezeigt`;
   $("#batch-hint").textContent = truncated
     ? `Aus Performance-Gründen werden die ersten ${batch.length} von ${total} Beispielen gezeigt. Pausiere, um in Ruhe zu inspizieren.`
     : "Während des Trainings erscheinen hier alle Beispiele der aktuellen Batch – links die Struktur, rechts Ziel und Netz-Vorhersage. Klicke eine Karte für den Fokus im Hauptviewer.";
@@ -1077,6 +1093,9 @@ function renderBatch(batch, snapshot) {
     return;
   }
   const cards = ensureBatchCards(grid, batch.length);
+  const now = performance.now();
+  const drawMinis = now - state.lastMiniDraw >= 450;
+  if (drawMinis) state.lastMiniDraw = now;
   cards.forEach((card, index) => {
     const sample = batch[index];
     if (!sample) return;
@@ -1099,7 +1118,7 @@ function renderBatch(batch, snapshot) {
     error.textContent = err == null ? "wartet" : err === 0 ? "ok" : `Δ ${err}`;
     error.className = `batch-err ${err == null ? "" : err === 0 ? "ok" : "no"}`;
     const canvas = $("canvas", card);
-    if (canvas) drawMiniSample(canvas, sample);
+    if (canvas && (drawMinis || !canvas.width)) drawMiniSample(canvas, sample);
   });
 }
 

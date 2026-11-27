@@ -22,7 +22,7 @@ try:  # pragma: no cover - platform dependent
     import torch
     from torch import nn as _torch_nn
 
-    torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+    torch.set_num_threads(max(1, min(2, os.cpu_count() or 1)))
     TORCH_AVAILABLE = True
     BACKEND_NAME = "PyTorch · CPU"
 except Exception:  # pragma: no cover - platform dependent

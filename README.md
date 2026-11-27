@@ -6,8 +6,10 @@ Möbiusbänder), kombinierst beliebig viele Instanzen und trainierst live ein
 dichtes neuronales Netz auf die analytisch exakten Betti-Zahlen
 `(b₀, b₁, b₂)`.
 
-Alles läuft lokal im Browser: 3D-Punktwolke, Loss-Kurve, Betti-Vergleich,
-Architektur und Metriken aktualisieren sich während des Trainings.
+Alles läuft lokal im Browser: fokussierte 3D-Punktwolke, Batch-Galerie mit
+allen Beispielen, Loss-Kurve, Betti-Vergleich, Architektur und Metriken
+aktualisieren sich während des Trainings. Der Terminal-Startbildschirm wird
+mit `rich` gerendert.
 
 ## Schnellstart
 
@@ -51,9 +53,25 @@ python3 run.py --check
   - `T²`-Oberfläche: `(1,2,1)`, Volltorus: `(1,1,0)`
   - `n-Torus`-Oberfläche: `(1,n,C(n,2))`; in 3D sind `n ≤ 2` eingebettet.
   - Zwei disjunkte Tori: `(2,4,2)`.
-- **Topologie-erhaltende Augmentierung**: Rotation, Skalierung, Rauschen und
-  glatte Diffeomorphismen (Lipschitz-Konstante < 1), die lokale Struktur
-  verzerren, ohne die Betti-Zahlen zu ändern.
+- **Topologie-erhaltende Augmentierung**: Rotation, Skalierung, anisotrope
+  **Streckung** (z. B. langgezogener Torus), Rauschen und glatte
+  Diffeomorphismen (Lipschitz-Konstante < 1). Streckung ist eine invertierbare
+  lineare Abbildung, die Verzerrung ein globales Vektorfeld – beides erhält die
+  Betti-Zahlen.
+- **Datensets per Klick**: zehn Presets, u. a. `T² Solo`, `2× T²`,
+  `Betti-Mix` (1–5 T² · 1 T²ⁿ · 2–3 Knoten), `Sphären-Mix`, `Volumen-Trio`,
+  `Stretch-Tori`, `Noisy Tori`, `Auto-Mix` und `Alles gemischt`. Ein Klick
+  lädt die Daten und startet das Training.
+- **Batch-Galerie**: Während des Trainings werden alle Beispiele der aktuellen
+  Batch angezeigt (bis 64 Miniaturen; Batch-Größe live einstellbar). Jede Karte
+  zeigt links die Struktur, rechts Ziel-Betti und daneben die Netz-Vorhersage.
+  Klick auf eine Karte pinnt den Fokus im Hauptviewer; `Live-Fokus` löst ihn.
+- **Modell speichern/laden**: Portables `.topo.npz` mit Gewichten,
+  Architektur, Konfiguration und Trainingsverlauf. Funktioniert auch über
+  Backend-Grenzen hinweg (PyTorch ↔ NumPy), da die Arrays in kanonischer
+  NumPy-Orientierung gespeichert werden.
+- **Validation**: separates Val-Set mit fester Seed-Basis; per Toggle kann es
+  dieselbe Augmentierung (Rotation, Streckung, Verzerrung, Rauschen) nutzen.
 - **Netz konfigurieren**: Standard ist ein **DeepSets**-Encoder (gemeinsames
   denses Netz pro Punkt, mean+max-Pooling, danach ein konfigurierbarer Dense-
   Head) – permutationsinvariant und deutlich robuster als flaches Ausrollen.
@@ -61,7 +79,7 @@ python3 run.py --check
   des Heads als Range (pro Run gezogen) oder manuell; Aktivierungen `relu`,
   `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
 - **Live-Training**: Loss, Validierungs-Loss, MAE, Exact-Match, Steps/s,
-  Parameterzahl, Architektur und drehbare 3D-Punktwolke.
+  Parameterzahl, Architektur, drehbare 3D-Punktwolke und Batch-Galerie.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables
   NumPy-Autograd-Backend (identische Schnittstelle, z. B. auf Alpine/musl).
 
@@ -75,6 +93,8 @@ python3 run.py --check
   Kapazität und ggf. mehr Punkte pro Wolke.
 - NumPy-Fallback ist funktional, aber langsamer als PyTorch CPU. Für lange
   Läufe lohnt sich der glibc-Container.
+- Die Batch-Galerie zeigt maximal 64 Beispiele pro Snapshot; bei größeren
+  Batches wird das im UI als „x von y“ ausgewiesen.
 - Tests: `python3 -m unittest discover -s tests -v` (im venv).
 
 ## Topologie-Hinweis
@@ -108,8 +128,8 @@ requirements.txt    Laufzeit-Abhängigkeiten (uv pip install -r)
 app/config.py       Pydantic-Konfiguration & Validierung
 app/shapes.py       parametrische Formen, Sampling, exakte Betti-Zahlen
 app/nn.py           DeepSets/Flach, PyTorch- und NumPy-Backend, Adam/AdamW/SGD
-app/trainer.py      Live-Trainingssession, Snapshots, Validierung
-app/main.py         FastAPI-REST + WebSocket-Stream
-app/static/         Dark-Neon-UI, Three.js-Viewer, Canvas-Charts
+app/trainer.py      Live-Trainingssession, Batch-Snapshots, Modell-Export/Import
+app/main.py         FastAPI-REST + WebSocket-Stream, Modell-Endpunkte
+app/static/         Dark-Neon-UI, Presets, Batch-Galerie, Three.js-Viewer
 tests/              Topologie-, Sampling- und Backend-Tests
 ```
