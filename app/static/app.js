@@ -125,6 +125,11 @@ function hideStartup() {
   state.startupFromServer = false;
 }
 
+function finishStartup(startedAt, minimum = 550) {
+  const remaining = Math.max(0, minimum - (performance.now() - startedAt));
+  window.setTimeout(hideStartup, remaining);
+}
+
 async function api(path, body) {
   const res = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
@@ -474,6 +479,7 @@ async function applyPreset(id) {
   state.activePreset = id;
   hydrateForm();
   buildPresets();
+  const startupBegan = performance.now();
   showStartup("model", `Datenset „${preset.label}“ wird geladen …`);
   try {
     await saveConfig(cfg);
@@ -489,7 +495,7 @@ async function applyPreset(id) {
   } catch (err) {
     toast(err.message || "Preset konnte nicht geladen werden", true);
   } finally {
-    hideStartup();
+    finishStartup(startupBegan);
   }
 }
 
@@ -521,6 +527,7 @@ async function saveModel() {
 }
 
 async function loadModelFile(file) {
+  const startupBegan = performance.now();
   showStartup("model", "Modell und Datensatz werden geladen …");
   try {
     const buffer = await file.arrayBuffer();
@@ -553,7 +560,7 @@ async function loadModelFile(file) {
   } catch (err) {
     toast(err.message || "Modell konnte nicht geladen werden", true);
   } finally {
-    hideStartup();
+    finishStartup(startupBegan);
   }
 }
 
@@ -561,6 +568,7 @@ async function loadModelFile(file) {
 function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
     const running = state.snapshot?.running;
+    const startupBegan = performance.now();
     if (!running) showStartup("model", "Training wird vorbereitet …");
     try {
       const res = await api(running ? "/api/session/pause" : "/api/session/start", {});
@@ -568,11 +576,12 @@ function bindControls() {
     } catch (err) {
       toast(err.message, true);
     } finally {
-      if (!running) hideStartup();
+      if (!running) finishStartup(startupBegan);
     }
   });
 
   $("#btn-reset").addEventListener("click", async () => {
+    const startupBegan = performance.now();
     showStartup("model", "Modell und Datensatz werden neu erzeugt …");
     try {
       const res = await api("/api/session/reset", {});
@@ -585,7 +594,7 @@ function bindControls() {
     } catch (err) {
       toast(err.message, true);
     } finally {
-      hideStartup();
+      finishStartup(startupBegan);
     }
   });
 
@@ -825,8 +834,6 @@ function applySnapshot(snapshot, opts = {}) {
       snapshot.stage_key || "model",
       snapshot.stage || "Training wird vorbereitet …",
     );
-  } else if (state.startupFromServer) {
-    hideStartup();
   }
 
   renderStatus(snapshot);
