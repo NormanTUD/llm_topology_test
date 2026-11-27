@@ -151,19 +151,27 @@ def _random_rotation(rng: np.random.Generator, strength: float = 1.0) -> np.ndar
 def _sample_composition(cfg: DataConfig, rng: np.random.Generator) -> list[ShapeInstance]:
     instances: list[ShapeInstance] = []
     if cfg.auto_mix:
-        cap = max(1, cfg.n_points // 10)
-        kinds = list(SHAPE_SPECS.keys())
-        n_types = int(rng.integers(1, min(3, cap) + 1))
-        chosen = rng.choice(kinds, size=n_types, replace=False)
-        for kind in chosen:
+        cap = max(1, cfg.n_points // 8)
+        pool = list(cfg.composition)
+        if not pool:
+            pool = [
+                ShapeRow(type=kind, count_min=1, count_max=3, size_min=0.55, size_max=1.15, mode="surface")
+                for kind in SHAPE_SPECS
+            ]
+        n_types = int(rng.integers(1, min(3, len(pool), cap) + 1))
+        chosen = rng.choice(len(pool), size=n_types, replace=False)
+        for pool_idx in chosen:
             if len(instances) >= cap:
                 break
-            room = max(1, cap - len(instances))
-            count = int(rng.integers(1, min(3, room) + 1))
+            row = pool[int(pool_idx)]
+            lo = max(1, row.count_min)
+            hi = max(lo, row.count_max)
+            count = int(rng.integers(lo, hi + 1))
             for _ in range(count):
                 if len(instances) >= cap:
                     break
-                instances.append(_make_instance(str(kind), "auto", float(rng.uniform(0.55, 1.15)), rng))
+                size = float(rng.uniform(row.size_min, row.size_max))
+                instances.append(_make_instance(row.type, row.mode, size, rng, n_param=row.n))
     else:
         for row in cfg.composition:
             count = int(rng.integers(row.count_min, row.count_max + 1))

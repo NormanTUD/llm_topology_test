@@ -124,12 +124,14 @@ function updateInDim() {
 
 function updateAutoMixUI() {
   const on = $("#auto-mix").checked;
-  $$("#composition-list .comp-row").forEach((row) => {
-    row.classList.toggle("disabled", on);
-    $$("input, select", row).forEach((el) => { el.disabled = on; });
-    const del = $(".row-del", row);
-    if (del) del.disabled = on;
-  });
+  const list = $("#composition-list");
+  if (list) list.classList.toggle("auto-mix", on);
+}
+
+function updateEncoderUI() {
+  const enc = $("#encoder")?.value || "deepsets";
+  const width = $("#encoder-width");
+  if (width) width.disabled = enc === "flatten";
 }
 
 /* --------------------------------------------------------------- form fill */
@@ -224,7 +226,8 @@ function updateCompSummary() {
   const el = $("#comp-summary");
   if (!el) return;
   if ($("#auto-mix")?.checked) {
-    el.textContent = "Auto-Mix aktiv – die konkrete Probe steht live im Viewer.";
+    const rows = readComposition();
+    el.textContent = `Auto-Mix zieht aus ${rows.length} Zeile${rows.length === 1 ? "" : "n"}; Anzahlen & Größen variieren innerhalb der Ranges.`;
     return;
   }
   const rows = readComposition();
@@ -254,6 +257,9 @@ function hydrateForm() {
   $("#auto-mix").checked = !!cfg.data.auto_mix;
   renderComposition();
 
+  $("#encoder").value = cfg.net.encoder || "deepsets";
+  $("#encoder-width").value = cfg.net.encoder_width ?? 64;
+  updateEncoderUI();
   setArchMode(cfg.net.arch_mode);
   $("#layers-min").value = cfg.net.layers_min;
   $("#layers-max").value = cfg.net.layers_max;
@@ -314,6 +320,8 @@ function collectConfig() {
     },
     net: {
       ...(base.net || {}),
+      encoder: $("#encoder").value,
+      encoder_width: clamp(toInt($("#encoder-width").value, 64), 8, 512),
       arch_mode: activeArchMode(),
       layers_min: clamp(toInt($("#layers-min").value, 0), 0, 6),
       layers_max: clamp(toInt($("#layers-max").value, 0), 0, 6),
@@ -449,7 +457,11 @@ function bindControls() {
       pushConfig();
     });
   });
-  ["layers-min", "layers-max", "width-min", "width-max", "manual-widths", "activation"].forEach((id) => {
+  $("#encoder").addEventListener("change", () => {
+    updateEncoderUI();
+    pushConfig();
+  });
+  ["encoder-width", "layers-min", "layers-max", "width-min", "width-max", "manual-widths", "activation"].forEach((id) => {
     const el = document.getElementById(id);
     el.addEventListener("input", () => pushConfigSoon());
     el.addEventListener("change", () => pushConfigSoon.flush());
@@ -667,24 +679,46 @@ function renderArch(arch, needsRestart) {
     $("#foot-arch").textContent = "–";
     return;
   }
+  const mode = arch.mode || "flatten";
   const widths = arch.widths || [];
   const hidden = widths.slice(1, -1);
   const act = ACT_LABELS[arch.activation] || arch.activation;
+  const encw = arch.encoder_width || 0;
+  const modeLabel = mode === "deepsets" ? "DeepSets" : "Flach";
   $("#arch-act").textContent = act;
   $("#arch-backend").textContent = `${arch.backend}${needsRestart ? " · Neustart nötig" : ""}`;
   $("#arch-params").textContent = `${fmtInt(arch.params)} Parameter`;
   $("#param-count").textContent = fmtInt(arch.params);
-  $("#foot-arch").textContent = `${hidden.length} hidden · ${act}`;
+  $("#foot-arch").textContent = `${modeLabel} · ${hidden.length} hidden · ${act}`;
 
-  strip.innerHTML = `
-    <span class="arch-pill">in ${fmtInt(widths[0])}</span>
-    ${hidden.map((w) => `<span class="arch-pill">${fmtInt(w)}</span>`).join("")}
-    <span class="arch-pill act">${esc(act)}</span>
-    <span class="arch-pill out">out ${fmtInt(widths[widths.length - 1])}</span>
-  `;
+  const boxes = [];
+  if (mode === "deepsets") {
+    strip.innerHTML = `
+      <span class="arch-pill">3 / Punkt</span>
+      <span class="arch-pill">enc ${fmtInt(encw)}</span>
+      <span class="arch-pill act">mean+max</span>
+      ${hidden.map((w) => `<span class="arch-pill">${fmtInt(w)}</span>`).join("")}
+      <span class="arch-pill out">out ${fmtInt(widths[widths.length - 1])}</span>
+    `;
+    boxes.push({ w: 3, label: "point" });
+    boxes.push({ w: encw, label: "enc" });
+    boxes.push({ w: 2 * encw, label: "pool" });
+    hidden.forEach((w) => boxes.push({ w, label: "dense" }));
+    boxes.push({ w: widths[widths.length - 1], label: "out", out: true });
+  } else {
+    strip.innerHTML = `
+      <span class="arch-pill">in ${fmtInt(widths[0])}</span>
+      ${hidden.map((w) => `<span class="arch-pill">${fmtInt(w)}</span>`).join("")}
+      <span class="arch-pill act">${esc(act)}</span>
+      <span class="arch-pill out">out ${fmtInt(widths[widths.length - 1])}</span>
+    `;
+    boxes.push({ w: widths[0], label: "in" });
+    hidden.forEach((w) => boxes.push({ w, label: "dense" }));
+    boxes.push({ w: widths[widths.length - 1], label: "out", out: true });
+  }
 
   visual.innerHTML = "";
-  widths.forEach((w, idx) => {
+  boxes.forEach((b, idx) => {
     if (idx > 0) {
       const sep = document.createElement("span");
       sep.className = "arch-sep";
@@ -692,9 +726,8 @@ function renderArch(arch, needsRestart) {
       visual.appendChild(sep);
     }
     const box = document.createElement("div");
-    const isOut = idx === widths.length - 1;
-    box.className = `arch-layer${isOut ? " out" : ""}`;
-    box.innerHTML = `${fmtInt(w)}<small>${idx === 0 ? "in" : isOut ? "out" : "dense"}</small>`;
+    box.className = `arch-layer${b.out ? " out" : ""}`;
+    box.innerHTML = `${fmtInt(b.w)}<small>${b.label}</small>`;
     visual.appendChild(box);
   });
 }

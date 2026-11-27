@@ -77,7 +77,7 @@
             </div>
 
             <label class="toggle-row">
-              <span><strong>Auto-Mix</strong><small>zufällige Typen, Anzahlen &amp; Größen</small></span>
+              <span><strong>Auto-Mix</strong><small>zufällig aus den Zeilen ziehen</small></span>
               <input id="auto-mix" type="checkbox" class="switch" />
               <i></i>
             </label>
@@ -92,6 +92,16 @@
         <details class="group" open>
           <summary><span class="group-index">02</span><span>Netz-Architektur</span><span class="chev">⌄</span></summary>
           <div class="group-body">
+            <div class="field-row two">
+              <label class="field"><span>Punkt-Encoder</span>
+                <select id="encoder">
+                  <option value="deepsets">DeepSets</option>
+                  <option value="flatten">Flach (MLP)</option>
+                </select>
+              </label>
+              <label class="field"><span>Encoder-Breite</span><input id="encoder-width" type="number" min="8" max="512" step="8" /></label>
+            </div>
+            <div class="hint-box" style="margin-top:-1px;margin-bottom:10px">DeepSets: gemeinsames denses Netz pro Punkt + mean/max-Pooling, permutationsinvariant. Layer &amp; Breite unten gelten für den Head.</div>
             <div class="segmented" id="arch-mode">
               <button type="button" data-value="range" class="active">Range</button>
               <button type="button" data-value="manual">Manuell</button>

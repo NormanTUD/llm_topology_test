@@ -37,8 +37,9 @@ python3 run.py --check
 - **Formen kombinieren**: z. B. `3× Kreis` + `1× Torus`, oder Ranges wie
   `1–3× S¹`, `2× S²`, `5× Zylinder`. Pro Zeile lassen sich Anzahl, Größe und
   Oberfläche/Volumen einstellen.
-- **Auto-Mix**: Bei aktivierter Option wird pro Probe eine zufällige Mischung
-  aus Typen, Anzahlen und Größen gezogen.
+- **Auto-Mix**: Bei aktivierter Option wird pro Probe zufällig aus den
+  gelisteten Kompositionszeilen gezogen; Anzahlen und Größen variieren innerhalb
+  der eingestellten Ranges. Mehr Zeilen ⇒ mehr Vielfalt.
 - **Analytische Ground Truth**: Jede Instanz trägt ihre exakten Betti-Zahlen
   bei; bei disjunkten Instanzen ist die Union additiv.
   - `S¹`: `(1,1,0)`, `S²`-Oberfläche: `(1,0,1)`, Vollkugel: `(1,0,0)`
@@ -48,13 +49,28 @@ python3 run.py --check
 - **Topologie-erhaltende Augmentierung**: Rotation, Skalierung, Rauschen und
   glatte Diffeomorphismen (Lipschitz-Konstante < 1), die lokale Struktur
   verzerren, ohne die Betti-Zahlen zu ändern.
-- **Netz konfigurieren**: Layer-Anzahl und Breite als Range (pro Run gezogen)
-  oder manuell; Aktivierungen `relu`, `leaky_relu`, `tanh`, `gelu`, `silu`,
-  `sigmoid`, `sin`.
+- **Netz konfigurieren**: Standard ist ein **DeepSets**-Encoder (gemeinsames
+  denses Netz pro Punkt, mean+max-Pooling, danach ein konfigurierbarer Dense-
+  Head) – permutationsinvariant und deutlich robuster als flaches Ausrollen.
+  Alternativ `Flach (MLP)` über alle `N*3` Koordinaten. Layer-Anzahl und Breite
+  des Heads als Range (pro Run gezogen) oder manuell; Aktivierungen `relu`,
+  `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
 - **Live-Training**: Loss, Validierungs-Loss, MAE, Exact-Match, Steps/s,
   Parameterzahl, Architektur und drehbare 3D-Punktwolke.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables
   NumPy-Autograd-Backend (identische Schnittstelle, z. B. auf Alpine/musl).
+
+## Trainingshinweise
+
+- Exakte Anzahlen (z. B. `2× T²`) lernen sehr schnell und präzise: in lokalen
+  Tests nach ~150 Steps bei `N=256`, Batch 32 und DeepSets etwa 95–100 %
+  Exact-Match auf frischen Proben.
+- Ranges und Auto-Mix sind bewusst explorativ. Variierende Anzahlen mehrerer
+  Typen sind ein deutlich schwereres Lernziel und brauchen mehr Steps,
+  Kapazität und ggf. mehr Punkte pro Wolke.
+- NumPy-Fallback ist funktional, aber langsamer als PyTorch CPU. Für lange
+  Läufe lohnt sich der glibc-Container.
+- Tests: `python3 -m unittest discover -s tests -v` (im venv).
 
 ## Topologie-Hinweis
 
@@ -85,7 +101,7 @@ Ohne PyTorch startet die App automatisch mit dem NumPy-Backend.
 run.py              Bootstrap (uv), Self-Re-Exec, Serverstart
 app/config.py       Pydantic-Konfiguration & Validierung
 app/shapes.py       parametrische Formen, Sampling, exakte Betti-Zahlen
-app/nn.py           PyTorch- und NumPy-MLP, Adam/AdamW/SGD
+app/nn.py           DeepSets/Flach, PyTorch- und NumPy-Backend, Adam/AdamW/SGD
 app/trainer.py      Live-Trainingssession, Snapshots, Validierung
 app/main.py         FastAPI-REST + WebSocket-Stream
 app/static/         Dark-Neon-UI, Three.js-Viewer, Canvas-Charts
