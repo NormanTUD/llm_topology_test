@@ -83,9 +83,18 @@ python3 run.py --check
   (`Modell`, `Datensatz`, `Validierung`, `Training`), damit sichtbar ist, was
   während der Initialisierung passiert.
 - **Modell speichern/laden**: Portables `.topo.npz` mit Gewichten,
-  Architektur, Konfiguration und Trainingsverlauf. Funktioniert auch über
-  Backend-Grenzen hinweg (PyTorch ↔ NumPy), da die Arrays in kanonischer
-  NumPy-Orientierung gespeichert werden.
+  Architektur, Konfiguration, Trainingsverlauf und dem **exakten Datensatz**.
+  Funktioniert auch über Backend-Grenzen hinweg (PyTorch ↔ NumPy), da die
+  Arrays in kanonischer NumPy-Orientierung gespeichert werden.
+- **Vier Tabs**: `Training`, `Analyse`, `Unseen-Test`, `Modelle`.
+- **Analyse-Tab**: Konfusionsmatrizen für b₀/b₁/b₂, PCA der Aktivierungen
+  zwischen den Layern, TDA (Vietoris–Rips) der hochdimensionalen
+  Repräsentation, Persistenz-Barcodes, Input-Saliency ∂ŷ/∂x (Rückprojektion),
+  Formeln, Gewichts-Statistiken und JSON-Export. Wird nur berechnet, solange
+  der Tab sichtbar ist.
+- **Unseen-Test-Tab**: Neue Kompositionen per Syntax (z. B.
+  `1-5 torus, 1 ntorus, 2-3 trefoil`), neuer Seed, analytische Betti-Zahlen,
+  Vorhersagen, Exact/MAE und Konfusionsmatrizen auf nie gesehenen Daten.
 - **Validation**: separates Val-Set mit fester Seed-Basis; per Toggle kann es
   dieselbe Augmentierung (Rotation, Streckung, Verzerrung, Rauschen) nutzen.
 - **Netz konfigurieren**: Standard ist ein **DeepSets**-Encoder (gemeinsames
@@ -96,6 +105,9 @@ python3 run.py --check
   `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
 - **Live-Training**: Loss, Validierungs-Loss, MAE, Exact-Match, Steps/s,
   Parameterzahl, Architektur, drehbare 3D-Punktwolke und Datensatz-Galerie.
+- **TDA**: benötigt `ripser`; auf glibc wird es beim ersten Start automatisch
+  über uv nachinstalliert. Auf Alpine/musl bleibt die TDA-Ansicht deaktiviert,
+  der Rest der Analyse funktioniert.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables
   NumPy-Autograd-Backend (identische Schnittstelle, z. B. auf Alpine/musl).
 
@@ -137,7 +149,8 @@ docker run --rm -p 8000:8000 topo-lab
 Benötigt werden: glibc-Basis (Debian/Ubuntu), Python 3.12, `uv`, ca. 2 GB
 Platz, Netzwerkzugriff auf PyPI und `download.pytorch.org`, Port 8000.
 Im Container wird die persistente Umgebung unter `/opt/topolab-venv`
-vorgewärmt. Ohne PyTorch startet die App automatisch mit dem NumPy-Backend.
+vorgewärmt, inklusive PyTorch und ripser für die TDA-Ansicht. Ohne PyTorch
+startet die App automatisch mit dem NumPy-Backend.
 
 ## Projektstruktur
 

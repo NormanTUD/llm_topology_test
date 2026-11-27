@@ -201,6 +201,59 @@ class ModelTests(unittest.TestCase):
         source.shutdown()
         target.shutdown()
 
+    def test_analysis_and_unseen_test(self):
+        cfg = AppConfig(
+            data=DataConfig(
+                composition=[ShapeRow(type="torus", count_min=1, count_max=1)],
+                n_points=32,
+                dataset_size=8,
+                seed=4,
+            ),
+            net=NetConfig(
+                encoder="deepsets",
+                encoder_width=8,
+                arch_mode="manual",
+                manual_widths=[16],
+                activation="tanh",
+            ),
+            train=TrainConfig(batch_size=4, val_size=16, val_every=2, steps_per_sec=30),
+        )
+        session = TrainingSession()
+        session.set_emit(lambda payload: None)
+        session.apply_config(cfg)
+        session.start()
+        deadline = time.time() + 20
+        while session.step < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        session.pause()
+        analysis = session.analyze(
+            sample_index=1, layer_id=None, source="examples", maxdim=1, output_index=1
+        )
+        self.assertTrue(analysis["pca"]["coords"])
+        self.assertEqual(len(analysis["saliency"]["importance"]), 32)
+        self.assertIn("forward", analysis["formulas"])
+        self.assertTrue(analysis["layer_catalog"])
+        self.assertIn("available", analysis["tda"])
+        payload = session._payload("delta")
+        self.assertIsNotNone(payload["confusion"])
+        self.assertEqual(len(payload["confusion"]["matrices"]), 3)
+
+        test_data = DataConfig(
+            composition=[
+                ShapeRow(type="circle", count_min=2, count_max=2),
+                ShapeRow(type="trefoil", count_min=1, count_max=1),
+            ],
+            n_points=32,
+            dataset_size=4,
+            seed=99,
+        )
+        result = session.generate_test(test_data, count=4, seed=123)
+        self.assertEqual(result["count"], 4)
+        self.assertEqual(len(result["examples"]), 4)
+        self.assertEqual(len(result["confusion"]["matrices"]), 3)
+        self.assertIn("exact", result["metrics"])
+        session.shutdown()
+
     def test_deepsets_gradient(self):
         rng = np.random.default_rng(0)
         x = rng.normal(size=(4, 6, 3)).astype(np.float32)
