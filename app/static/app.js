@@ -197,6 +197,13 @@ const state = {
   startupVisible: false,
   startupBegan: 0,
   startupToken: 0,
+  activeTab: "train",
+  analysis: {
+    data: null, catalog: null, loading: false, last: 0, axes: "12",
+    epsilon: null, sample: 0, source: "examples", layer: null,
+    maxdim: 1, output: 1, auto: true,
+  },
+  test: { data: null },
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -584,6 +591,528 @@ async function loadModelFile(file) {
   }
 }
 
+/* --------------------------------------------------------------- tabs/lab */
+const TAB_NAMES = ["train", "analysis", "test", "models"];
+
+function activateTab(name) {
+  if (!TAB_NAMES.includes(name)) return;
+  state.activeTab = name;
+  $$(".tab-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === name));
+  $$(".tab-panel").forEach((panel) => panel.classList.toggle("active", panel.id === `tab-${name}`));
+  if (name === "analysis") {
+    const datasetCount = state.snapshot?.dataset?.length || 0;
+    if (state.focusSlot != null && state.focusSlot < datasetCount) {
+      state.analysis.sample = state.focusSlot;
+    }
+    populateAnalysisSamples();
+    renderConfusion($("#confusion-grid"), state.snapshot?.confusion);
+    refreshAnalysis(true);
+  } else if (name === "models") {
+    updateModelDetails();
+  }
+}
+
+function bindTabs() {
+  $$(".tab-btn").forEach((btn) => btn.addEventListener("click", () => activateTab(btn.dataset.tab)));
+  $("#model-open-analysis")?.addEventListener("click", () => activateTab("analysis"));
+}
+
+function confusionHTML(confusion) {
+  if (!confusion || !confusion.matrices) {
+    return `<div class="empty-small">Noch keine Vorhersagen – Training starten.</div>`;
+  }
+  const labels = confusion.labels || [];
+  const n = labels.length;
+  const blocks = confusion.matrices.map((matrix, dim) => {
+    const max = Math.max(1, ...matrix.flat());
+    const correct = confusion.correct?.[dim] ?? 0;
+    const total = confusion.total || 0;
+    const head = [`<div class="cm-corner"></div>`, ...labels.map((label) => `<div class="cm-head">${label}</div>`)].join("");
+    const rows = matrix.map((row, trueLabel) => {
+      const cells = row.map((count, predLabel) => {
+        const v = Math.max(0, Math.min(1, count / max));
+        const cls = trueLabel === predLabel ? "diag" : "off";
+        return `<div class="cm-cell ${count ? cls : ""}" style="--v:${v.toFixed(3)}" title="wahr ${labels[trueLabel]} → vorhergesagt ${labels[predLabel]}: ${count}">${count || ""}</div>`;
+      }).join("");
+      return `<div class="cm-head">${labels[trueLabel]}</div>${cells}`;
+    }).join("");
+    return `<div class="confusion-block">
+      <div class="confusion-title"><span>b${dim} · wahr ↓ / vorhergesagt →</span><b>${correct}/${total}</b></div>
+      <div class="confusion-matrix" style="grid-template-columns:28px repeat(${n},minmax(0,1fr))">${head}${rows}</div>
+    </div>`;
+  }).join("");
+  return blocks;
+}
+
+function renderConfusion(container, confusion) {
+  if (!container) return;
+  container.innerHTML = confusionHTML(confusion);
+  if (container.id === "confusion-grid") {
+    const exact = $("#confusion-exact");
+    if (exact && confusion) {
+      exact.textContent = `Exact ${confusion.exact_correct}/${confusion.exact_total} · ${(100 * confusion.exact_correct / Math.max(1, confusion.exact_total)).toFixed(1)}%`;
+    }
+  }
+}
+
+function populateAnalysisSamples() {
+  const select = $("#analysis-sample");
+  if (!select) return;
+  const dataset = state.snapshot?.dataset || [];
+  const count = Math.max(1, dataset.length);
+  state.analysis.sample = clamp(state.analysis.sample, 0, count - 1);
+  if (select.options.length !== count) {
+    select.innerHTML = Array.from({ length: count }, (_, idx) => `<option value="${idx}">Beispiel ${idx + 1}</option>`).join("");
+  }
+  select.value = String(state.analysis.sample);
+}
+
+function setAnalysisStatus(text, error = false) {
+  const el = $("#analysis-status");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = error ? "var(--rose)" : "";
+}
+
+function populateAnalysisLayers(catalog, source, selected) {
+  const select = $("#analysis-layer");
+  if (!select) return;
+  const items = (catalog || []).filter((item) => item.source === source);
+  const options = items.length ? items : (catalog || []).slice(0, 1);
+  select.innerHTML = options.map((item) => `<option value="${esc(item.id)}">${esc(item.label)} · ${item.shape.join("×")}</option>`).join("");
+  if (selected && options.some((item) => item.id === selected)) select.value = selected;
+}
+
+async function refreshAnalysis(force = false) {
+  if (state.activeTab !== "analysis") return;
+  const analysis = state.analysis;
+  if (analysis.loading) return;
+  const now = performance.now();
+  if (!force && now - analysis.last < 1200) return;
+  analysis.last = now;
+  analysis.loading = true;
+  setAnalysisStatus("berechne …");
+  const params = new URLSearchParams({
+    sample: String(analysis.sample),
+    source: analysis.source,
+    maxdim: String(analysis.maxdim),
+    output: String(analysis.output),
+  });
+  if (analysis.layer) params.set("layer", analysis.layer);
+  if (analysis.epsilon != null) params.set("epsilon", String(analysis.epsilon));
+  try {
+    const res = await fetch(`/api/analysis?${params}`);
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const data = await res.json(); detail = data.detail || detail; } catch (_) { /* ignore */ }
+      throw new Error(detail);
+    }
+    const data = await res.json();
+    analysis.data = data;
+    analysis.catalog = data.layer_catalog;
+    analysis.source = data.source;
+    analysis.layer = data.layer_id;
+    analysis.sample = data.sample.index;
+    if (analysis.epsilon == null) analysis.epsilon = data.tda?.epsilon ?? data.tda?.suggestion ?? 0;
+    $("#analysis-source").value = data.source;
+    populateAnalysisLayers(data.layer_catalog, data.source, data.layer_id);
+    const tdaMax = Math.max(
+      Number(data.tda?.max_death) || 0,
+      Number(data.tda?.epsilon) || 0,
+      Number(analysis.epsilon) || 0,
+      0.001,
+    ) * 1.1;
+    const slider = $("#analysis-epsilon");
+    slider.max = String(Math.max(Number(slider.max) || 0.001, tdaMax));
+    slider.value = String(analysis.epsilon);
+    $("#analysis-eps-val").textContent = Number(analysis.epsilon).toFixed(4);
+    renderAnalysis(data);
+    setAnalysisStatus(`Schritt ${data.step} · ${data.mode} · ${data.layer_id}`);
+  } catch (err) {
+    setAnalysisStatus(err.message || "Analyse fehlgeschlagen", true);
+    const empty = $("#analysis-empty");
+    if (empty) { empty.textContent = err.message || "Analyse nicht verfügbar"; empty.classList.remove("hidden"); }
+  } finally {
+    analysis.loading = false;
+  }
+}
+
+function renderAnalysis(data) {
+  const empty = $("#analysis-empty");
+  if (empty) empty.classList.add("hidden");
+  const layer = (data.layer_catalog || []).find((item) => item.id === data.layer_id);
+  $("#analysis-layer-title").textContent = layer ? layer.label : "PCA der Aktivierungen";
+  const explained = data.pca.explained || [0, 0, 0];
+  $("#analysis-explained").textContent = `PC1 ${(100 * explained[0]).toFixed(1)}% · PC2 ${(100 * explained[1]).toFixed(1)}% · PC3 ${(100 * explained[2]).toFixed(1)}%`;
+  $("#analysis-shape").textContent = `Shape ${data.stats.shape.join("×")} · n=${data.stats.n_points}`;
+  $("#analysis-eps-val").textContent = Number(data.tda?.epsilon ?? 0).toFixed(4);
+  $("#analysis-saliency-out").textContent = ["b₀", "b₁", "b₂"][data.saliency.output_index] || "–";
+  renderAnalysisPCA(data);
+  renderAnalysisBarcode(data);
+  renderAnalysisSaliency(data);
+  renderAnalysisFormulas(data);
+  const tda = data.tda || {};
+  $("#analysis-tda-status").textContent = tda.available ? `H0–H${tda.maxdim}` : "TDA aus";
+  const betti = tda.available ? tda.betti : null;
+  $("#analysis-betti").innerHTML = [0, 1, 2].map((dim) => `<div class="bcell"><span>b${dim}</span><b>${betti ? betti[dim] : "–"}</b></div>`).join("");
+  $("#analysis-stats").textContent = `μ=${data.stats.mean.toFixed(3)} · σ=${data.stats.std.toFixed(3)} · ‖A‖=${data.stats.norm.toFixed(2)} · ${tda.available ? `ε=${Number(tda.epsilon).toFixed(4)}` : (tda.reason || "ripser fehlt")}`;
+}
+
+function renderAnalysisPCA(data) {
+  const canvas = $("#analysis-pca");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const coords = data.pca.coords || [];
+  if (!coords.length) return;
+  const axes = state.analysis.axes;
+  const ix = axes === "23" ? 1 : 0;
+  const iy = axes === "12" ? 1 : 2;
+  const xs = coords.map((p) => p[ix]);
+  const ys = coords.map((p) => p[iy]);
+  let minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  if (minX === maxX) { minX -= 1; maxX += 1; }
+  if (minY === maxY) { minY -= 1; maxY += 1; }
+  const pad = 28;
+  const sx = (v) => pad + ((v - minX) / (maxX - minX)) * (w - 2 * pad);
+  const sy = (v) => h - pad - ((v - minY) / (maxY - minY)) * (h - 2 * pad);
+  ctx.save();
+  ctx.strokeStyle = "rgba(148,163,184,0.09)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const x = pad + (i / 4) * (w - 2 * pad);
+    const y = pad + (i / 4) * (h - 2 * pad);
+    ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, h - pad); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w - pad, y); ctx.stroke();
+  }
+  ctx.fillStyle = "rgba(148,163,184,0.55)";
+  ctx.font = "9px ui-monospace, monospace";
+  ctx.fillText(`PC${ix + 1} →`, w - 48, h - 8);
+  ctx.save(); ctx.translate(10, 78); ctx.rotate(-Math.PI / 2); ctx.fillText(`PC${iy + 1} →`, 0, 0); ctx.restore();
+  ctx.globalCompositeOperation = "lighter";
+  coords.forEach((point, idx) => {
+    const sprite = pointSprite(PALETTE[idx % PALETTE.length]);
+    const r = Math.max(2.0, Math.min(w, h) * 0.012);
+    ctx.globalAlpha = 0.85;
+    ctx.drawImage(sprite, sx(point[ix]) - r, sy(point[iy]) - r, r * 2, r * 2);
+  });
+  ctx.restore();
+}
+
+function renderAnalysisBarcode(data) {
+  const canvas = $("#analysis-barcode");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const tda = data.tda || {};
+  if (!tda.available || !tda.intervals?.length) {
+    ctx.fillStyle = "rgba(148,163,184,0.65)";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.fillText(tda.reason || "keine Intervalle", 12, h / 2);
+    return;
+  }
+  const maxDeath = Math.max(Number(tda.max_death) || 0, Number(tda.epsilon) || 0, 0.001) * 1.1;
+  const padL = 22, padR = 10, padT = 8, padB = 16;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const intervals = tda.intervals.slice(0, 34);
+  const colors = ["#22d3ee", "#f472b6", "#a3e635"];
+  ctx.save();
+  ctx.strokeStyle = "rgba(148,163,184,0.12)";
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, h - padB); ctx.lineTo(w - padR, h - padB); ctx.stroke();
+  ctx.fillStyle = "rgba(148,163,184,0.55)"; ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("0", padL - 3, h - 5);
+  ctx.fillText(Number(maxDeath).toFixed(2), w - padR - 20, h - 5);
+  const epsX = padL + (Math.min(Number(tda.epsilon) || 0, maxDeath) / maxDeath) * plotW;
+  ctx.strokeStyle = "rgba(251,191,36,0.55)"; ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(epsX, padT); ctx.lineTo(epsX, h - padB); ctx.stroke();
+  ctx.setLineDash([]);
+  const rowH = Math.max(2, plotH / intervals.length);
+  intervals.forEach((interval, idx) => {
+    const dim = interval.dim || 0;
+    const birth = padL + (Math.min(interval.birth, maxDeath) / maxDeath) * plotW;
+    const death = interval.death == null ? w - padR : padL + (Math.min(interval.death, maxDeath) / maxDeath) * plotW;
+    const y = padT + (idx + 0.5) * rowH;
+    ctx.strokeStyle = colors[dim] || "#94a3b8";
+    ctx.lineWidth = Math.max(1.2, Math.min(4, rowH * 0.55));
+    ctx.beginPath(); ctx.moveTo(birth, y); ctx.lineTo(Math.max(birth + 1, death), y); ctx.stroke();
+  });
+  ctx.restore();
+}
+
+function renderAnalysisSaliency(data) {
+  const canvas = $("#analysis-saliency");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const points = data.input_points || [];
+  const importance = data.saliency?.importance || [];
+  const vectors = data.saliency?.vectors || [];
+  if (!points.length) return;
+  const base = Math.min(w, h);
+  const yaw = 0.7, pitch = -0.35, cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const maxImp = Math.max(1e-9, ...importance);
+  const project = (x, y, z) => {
+    const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
+    const y1 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+    const persp = 1 / Math.max(0.55, 3.15 - z2 * 0.8);
+    return [w / 2 + x1 * base * 0.68 * persp, h / 2 - y1 * base * 0.68 * persp, z2];
+  };
+  const projected = points.map((p, idx) => ({ p: project(p[0], p[1], p[2]), idx }));
+  projected.sort((a, b) => a.p[2] - b.p[2]);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  projected.forEach(({ p, idx }) => {
+    const t = clamp(importance[idx] / maxImp, 0, 1);
+    const color = `rgba(${Math.round(34 + 217 * t)}, ${Math.round(211 - 90 * t)}, ${Math.round(238 - 30 * t)}, 0.9)`;
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(p[0], p[1], 2.0, 0, Math.PI * 2); ctx.fill();
+  });
+  const ranked = [...importance.keys()].sort((a, b) => importance[b] - importance[a]).slice(0, 14);
+  ctx.strokeStyle = "rgba(251,191,36,0.75)";
+  ctx.lineWidth = 1;
+  ranked.forEach((idx) => {
+    const p = project(points[idx][0], points[idx][1], points[idx][2]);
+    const v = vectors[idx] || [0, 0, 0];
+    const q = project(points[idx][0] + v[0] * 0.6, points[idx][1] + v[1] * 0.6, points[idx][2] + v[2] * 0.6);
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+  });
+  ctx.restore();
+}
+
+function renderAnalysisFormulas(data) {
+  const formula = data.formulas || {};
+  const weight = formula.weight;
+  const sample = data.sample || {};
+  const parts = [];
+  parts.push(`<b>Forward</b>\n${esc(formula.forward || "–")}`);
+  parts.push(`<b>Gewählter Layer</b>\n${esc(formula.selected || "–")}`);
+  parts.push(`<b>Rückprojektion</b>\n${esc(formula.gradient || "–")}`);
+  if (weight) {
+    parts.push(`<b>Affine Abbildung</b>\nW ∈ R^{${weight.shape[0]}×${weight.shape[1]}} · ‖W‖=${weight.norm.toFixed(3)} · ‖b‖=${weight.bias_norm.toFixed(3)}`);
+    parts.push(`σ_top = [${weight.singular_values.map((v) => v.toFixed(3)).join(", ")}]`);
+    parts.push(`<span class="wpreview">W[0:4,0:4] = ${esc(JSON.stringify(weight.preview_w))}\nb[0:4] = ${esc(JSON.stringify(weight.preview_b))}</span>`);
+  }
+  parts.push(`<b>Probe</b>\n#${sample.index + 1} · Ziel [${(sample.betti || []).join(", ")}] · Netz [${(sample.pred_rounded || []).join(", ") || "–"}]`);
+  $("#analysis-formulas").innerHTML = parts.join("\n\n");
+}
+
+function bindAnalysisControls() {
+  $("#analysis-source").addEventListener("change", () => {
+    state.analysis.source = $("#analysis-source").value;
+    state.analysis.layer = null;
+    state.analysis.epsilon = null;
+    refreshAnalysis(true);
+  });
+  $("#analysis-layer").addEventListener("change", () => {
+    state.analysis.layer = $("#analysis-layer").value;
+    state.analysis.epsilon = null;
+    refreshAnalysis(true);
+  });
+  $("#analysis-sample").addEventListener("change", () => {
+    state.analysis.sample = toInt($("#analysis-sample").value, 0);
+    refreshAnalysis(true);
+  });
+  $("#analysis-maxdim").addEventListener("change", () => {
+    state.analysis.maxdim = toInt($("#analysis-maxdim").value, 1);
+    refreshAnalysis(true);
+  });
+  $("#analysis-output").addEventListener("change", () => {
+    state.analysis.output = toInt($("#analysis-output").value, 1);
+    refreshAnalysis(true);
+  });
+  $("#analysis-epsilon").addEventListener("input", () => {
+    state.analysis.epsilon = toFloat($("#analysis-epsilon").value, 0);
+    $("#analysis-eps-val").textContent = state.analysis.epsilon.toFixed(4);
+  });
+  $("#analysis-epsilon").addEventListener("change", () => refreshAnalysis(true));
+  $("#analysis-auto").addEventListener("change", () => {
+    state.analysis.auto = $("#analysis-auto").checked;
+    if (state.analysis.auto) refreshAnalysis(true);
+  });
+  $("#analysis-refresh").addEventListener("click", () => refreshAnalysis(true));
+  $("#analysis-axes").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-axes]");
+    if (!btn) return;
+    state.analysis.axes = btn.dataset.axes;
+    $$("#analysis-axes button").forEach((b) => b.classList.toggle("active", b === btn));
+    if (state.analysis.data) renderAnalysisPCA(state.analysis.data);
+  });
+  $("#analysis-export").addEventListener("click", () => {
+    if (!state.analysis.data) { toast("Noch keine Analyse", true); return; }
+    const blob = new Blob([JSON.stringify(state.analysis.data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = "topolab-analysis.json";
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  });
+}
+
+/* ------------------------------------------------------------------- test */
+const TEST_TYPE_ALIASES = {
+  circle: "circle", kreis: "circle", ring: "circle",
+  sphere: "sphere", kugel: "sphere",
+  torus: "torus", "n-torus": "ntorus", ntorus: "ntorus",
+  cylinder: "cylinder", zylinder: "cylinder",
+  trefoil: "trefoil", knoten: "trefoil", knot: "trefoil",
+  mobius: "mobius", "möbius": "mobius",
+};
+
+function presetCompositionText(composition) {
+  return (composition || []).map((row) => {
+    const count = row.count_min === row.count_max ? String(row.count_min) : `${row.count_min}-${row.count_max}`;
+    const type = row.type === "ntorus" ? "ntorus" : row.type;
+    return `${count} ${type}${row.mode === "volume" ? " volume" : ""}`;
+  }).join(", ");
+}
+
+function parseTestComposition(text) {
+  const rows = [];
+  for (const part of text.split(/[,\n;]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^(\d+)(?:\s*-\s*(\d+))?\s+([a-zäöüß-]+)(?:\s+(surface|volume|fläche|volumen))?$/i);
+    if (!match) throw new Error(`Kann nicht lesen: „${trimmed}“`);
+    const type = TEST_TYPE_ALIASES[match[3].toLowerCase()];
+    if (!type) throw new Error(`Unbekannter Typ: ${match[3]}`);
+    const cmin = parseInt(match[1], 10);
+    const cmax = match[2] ? parseInt(match[2], 10) : cmin;
+    const modeRaw = (match[4] || "surface").toLowerCase();
+    rows.push({
+      type, n: 2, count_min: cmin, count_max: cmax,
+      size_min: 0.55, size_max: 1.15,
+      mode: modeRaw === "volume" || modeRaw === "volumen" ? "volume" : "surface",
+    });
+  }
+  if (!rows.length) throw new Error("Leere Test-Komposition");
+  return rows;
+}
+
+function buildTestPresets() {
+  const select = $("#test-preset");
+  if (!select) return;
+  select.innerHTML = `<option value="">eigene Komposition</option>` +
+    PRESETS.map((p) => `<option value="${p.id}">${esc(p.label)} · ${esc(p.hint)}</option>`).join("");
+  select.addEventListener("change", () => {
+    const preset = PRESETS.find((p) => p.id === select.value);
+    if (preset) {
+      $("#test-composition").value = presetCompositionText(preset.data.composition);
+      $("#test-npoints").value = preset.data.n_points || 128;
+    }
+  });
+}
+
+function testSeed() {
+  const input = $("#test-seed");
+  if (input) input.value = String(Math.floor(Math.random() * 1e9));
+}
+
+function renderTestExamples(examples) {
+  const grid = $("#test-grid");
+  if (!grid) return;
+  if (!examples?.length) { grid.innerHTML = `<div class="empty-small">Keine Beispiele.</div>`; return; }
+  grid.innerHTML = examples.map((sample) => {
+    const target = sample.betti;
+    const pred = sample.pred_rounded;
+    const err = pred ? pred.reduce((sum, value, idx) => sum + Math.abs(value - target[idx]), 0) : null;
+    return `<article class="batch-card" data-slot="${sample.slot}">
+      <canvas data-slot="${sample.slot}"></canvas>
+      <div class="batch-body">
+        <div class="batch-comp">${esc(compositionSummary(sample.composition) || "leer")}</div>
+        <div class="batch-betti"><span>Ziel</span><b>[${target.join(",")}]</b></div>
+        <div class="batch-betti pred"><span>Netz</span><b>${pred ? `[${pred.join(",")}]` : "–"}</b></div>
+        <div class="batch-err ${err == null ? "" : err === 0 ? "ok" : "no"}">${err == null ? "–" : err === 0 ? "ok" : `Δ ${err}`}</div>
+      </div>
+    </article>`;
+  }).join("");
+  $$("#test-grid canvas").forEach((canvas) => {
+    const slot = toInt(canvas.dataset.slot, 0);
+    const sample = examples.find((item) => item.slot === slot);
+    if (sample) drawMiniSample(canvas, sample);
+  });
+}
+
+async function generateTest() {
+  if (!state.config) return;
+  let composition;
+  try { composition = parseTestComposition($("#test-composition").value); }
+  catch (err) { toast(err.message, true); return; }
+  const count = clamp(toInt($("#test-count").value, 24), 1, 128);
+  const npoints = clamp(toInt($("#test-npoints").value, 128), 32, 4096);
+  const seed = clamp(toInt($("#test-seed").value, 12345), 0, 2147483647);
+  const data = JSON.parse(JSON.stringify(state.config.data));
+  data.composition = composition;
+  data.auto_mix = false;
+  data.n_points = npoints;
+  data.dataset_size = count;
+  data.seed = seed;
+  const status = $("#test-status");
+  const button = $("#test-generate");
+  const began = performance.now();
+  beginStartup("dataset", `Generiere ${count} Test-Beispiele …`);
+  status.textContent = "generiere …";
+  button.disabled = true;
+  try {
+    const res = await fetch("/api/test/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data, count, seed, augment: $("#test-augment").checked }),
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const err = await res.json(); detail = err.detail || detail; } catch (_) { /* ignore */ }
+      throw new Error(detail);
+    }
+    const result = await res.json();
+    state.test.data = result;
+    $("#test-result-panel").style.display = "block";
+    $("#test-metrics").textContent = `Exact ${(100 * result.metrics.exact).toFixed(1)}% · MAE ${result.metrics.mae.map((v) => v.toFixed(2)).join(" / ")} · ${result.shown}/${result.count}`;
+    renderConfusion($("#test-confusion"), result.confusion);
+    renderTestExamples(result.examples);
+    status.textContent = `${result.count} Beispiele · Seed ${result.seed}`;
+    toast(`Unseen-Test fertig · ${result.count} Beispiele`);
+  } catch (err) {
+    status.textContent = err.message || "Test fehlgeschlagen";
+    toast(err.message || "Test fehlgeschlagen", true);
+  } finally {
+    button.disabled = false;
+    finishStartup(began);
+  }
+}
+
+function bindTestControls() {
+  buildTestPresets();
+  testSeed();
+  $("#test-generate").addEventListener("click", generateTest);
+  $("#test-reroll").addEventListener("click", testSeed);
+}
+
+/* ----------------------------------------------------------------- models */
+function updateModelDetails() {
+  const details = $("#model-details");
+  if (!details) return;
+  const snapshot = state.snapshot;
+  const config = state.config;
+  if (!snapshot?.arch) {
+    details.innerHTML = `<div class="empty-small">Noch kein Checkpoint geladen – Training starten oder Netz laden.</div>`;
+    return;
+  }
+  const arch = snapshot.arch;
+  const items = [
+    ["Modus", arch.mode],
+    ["Architektur", (arch.widths || []).join(" → ")],
+    ["Encoder", arch.mode === "deepsets" ? `Breite ${arch.encoder_width}` : "flach"],
+    ["Aktivierung", arch.activation],
+    ["Parameter", fmtInt(arch.params)],
+    ["Backend", arch.backend],
+    ["Step / Epoche", `${snapshot.step} / ${snapshot.epoch}`],
+    ["Datensatz", `${snapshot.dataset_total} Beispiele · N=${config?.data?.n_points}`],
+    ["Punkte / Beispiel", fmtInt(config?.data?.n_points)],
+    ["Config", compositionSummary((config?.data?.composition || []).flatMap((row) => [{ kind: row.type, short: row.type, n: row.n }]))],
+  ];
+  details.innerHTML = items.map(([label, value]) => `<div class="md-item"><span>${esc(label)}</span><b>${esc(String(value ?? "–"))}</b></div>`).join("");
+}
+
 /* --------------------------------------------------------------- controls */
 function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
@@ -736,6 +1265,9 @@ function bindControls() {
     focusSlot(toInt(card.dataset.slot, 0));
   });
   buildPresets();
+  bindTabs();
+  bindAnalysisControls();
+  bindTestControls();
 
   $("#view-rotate").addEventListener("change", (ev) => {
     setViewerAutoRotate(ev.target.checked);
@@ -897,6 +1429,14 @@ function applySnapshot(snapshot, opts = {}) {
 
   if (snapshot.reset) {
     renderSampleLog();
+  }
+  updateModelDetails();
+  if (state.activeTab === "analysis") {
+    populateAnalysisSamples();
+    renderConfusion($("#confusion-grid"), snapshot.confusion);
+    if (state.analysis.auto && !snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
+      refreshAnalysis(false);
+    }
   }
   state.chartDirty = true;
 }

@@ -7,14 +7,22 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from .config import AppConfig
+from .config import AppConfig, DataConfig
 from .shapes import shape_metadata
 from .trainer import TrainingSession
 
 STATIC = Path(__file__).resolve().parent / "static"
 session = TrainingSession()
+
+
+class TestRequest(BaseModel):
+    data: DataConfig
+    count: int = 24
+    seed: int = 12345
+    augment: bool = True
 
 
 class Hub:
@@ -125,6 +133,42 @@ def reset() -> dict:
 @app.post("/api/preview")
 def preview() -> dict:
     return session.preview()
+
+
+@app.get("/api/analysis")
+def analysis(
+    sample: int = 0,
+    layer: str | None = None,
+    source: str = "examples",
+    epsilon: float | None = None,
+    maxdim: int = 1,
+    output: int = 0,
+) -> dict:
+    try:
+        return session.analyze(
+            sample_index=sample,
+            layer_id=layer,
+            source=source,
+            epsilon=epsilon,
+            maxdim=maxdim,
+            output_index=output,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/test/generate")
+async def generate_test(request: TestRequest) -> dict:
+    try:
+        return await run_in_threadpool(
+            session.generate_test,
+            request.data,
+            request.count,
+            request.seed,
+            request.augment,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/model/export")

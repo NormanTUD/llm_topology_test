@@ -9,7 +9,8 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .config import AppConfig
+from .analysis import ActivationModel, _pca3, _tda
+from .config import AppConfig, DataConfig
 from .nn import BACKEND_NAME, TORCH_AVAILABLE, make_model, sample_architecture
 from .shapes import generate_sample
 
@@ -68,6 +69,7 @@ class TrainingSession:
         self._dataset_pred: np.ndarray | None = None
         self._dataset_active: list[int] = []
         self._dataset_rev = -1
+        self._confusion: dict[str, Any] | None = None
         self._perm: np.ndarray | None = None
         self._cursor = 0
         self._epoch = 0
@@ -345,22 +347,62 @@ class TrainingSession:
         self._dataset_pred = None
         self._dataset_active = []
         self._dataset_rev = -1
+        self._confusion = None
         self._perm = None
         self._cursor = 0
         self._epoch = 0
 
+    def _compute_confusion_locked(self) -> None:
+        if self._dataset_pred is None or self._dataset_y is None:
+            self._confusion = None
+            return
+        n = min(len(self._dataset_pred), len(self._dataset_y))
+        if n <= 0:
+            self._confusion = None
+            return
+        true = np.asarray(self._dataset_y[:n], dtype=np.float64)
+        pred = np.maximum(np.floor(np.asarray(self._dataset_pred[:n], dtype=np.float64) + 0.5), 0.0)
+        limit = int(min(12, max(3, int(true.max()), int(pred.max()))))
+        labels = list(range(limit + 1))
+        matrices = []
+        correct = []
+        clipped = False
+        for dim in range(3):
+            matrix = np.zeros((limit + 1, limit + 1), dtype=np.int64)
+            t = true[:, dim].astype(int)
+            p = pred[:, dim].astype(int)
+            clipped = clipped or bool(np.any(t > limit) or np.any(p > limit))
+            t = np.clip(t, 0, limit)
+            p = np.clip(p, 0, limit)
+            for tv, pv in zip(t, p):
+                matrix[int(tv), int(pv)] += 1
+            matrices.append(matrix.tolist())
+            correct.append(int(np.trace(matrix)))
+        self._confusion = {
+            "labels": labels,
+            "matrices": matrices,
+            "correct": correct,
+            "total": int(n),
+            "exact_correct": int(np.sum(np.all(pred == true, axis=1))),
+            "exact_total": int(n),
+            "clipped": clipped,
+        }
+
     def _refresh_dataset_predictions_locked(self) -> None:
         if self._dataset_x is None or self.model is None or self.needs_restart:
             self._dataset_pred = None
+            self._confusion = None
             return
         display = min(len(self._dataset_samples), 64)
         if display <= 0:
             self._dataset_pred = None
+            self._confusion = None
             return
         try:
             self._dataset_pred = self.model.predict(self._dataset_x[:display])
         except Exception:
             self._dataset_pred = None
+        self._compute_confusion_locked()
 
     def _ensure_dataset_locked(self, cfg: AppConfig) -> None:
         size = int(cfg.data.dataset_size)
@@ -560,6 +602,7 @@ class TrainingSession:
         pred: np.ndarray | None,
         sample_id: int | str,
         max_points: int | None = None,
+        force_pred: bool = False,
     ) -> dict[str, Any] | None:
         if sample is None:
             return None
@@ -572,7 +615,7 @@ class TrainingSession:
             labels = labels[idx]
         pred_list = None
         rounded_list = None
-        if pred is not None and not self.needs_restart and np.all(np.isfinite(pred)):
+        if pred is not None and (force_pred or not self.needs_restart) and np.all(np.isfinite(pred)):
             pred_list = [round(float(v), 4) for v in pred]
             rounded_list = [int(max(0.0, np.floor(float(v) + 0.5))) for v in pred]
         return {
@@ -607,6 +650,171 @@ class TrainingSession:
                 out.append(public)
         return out
 
+    # --------------------------------------------------------------- analysis
+    def analyze(
+        self,
+        sample_index: int = 0,
+        layer_id: str | None = None,
+        source: str = "examples",
+        epsilon: float | None = None,
+        maxdim: int = 1,
+        output_index: int = 0,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self.model is None:
+                raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
+            if not self._dataset_samples:
+                self._ensure_dataset_locked(self.config)
+            if not self._dataset_samples:
+                raise ValueError("Kein Datensatz vorhanden.")
+            arch = dict(self.arch or {})
+            activation = self.config.net.activation
+            arrays = self.model.export_arrays()
+            index = int(np.clip(sample_index, 0, len(self._dataset_samples) - 1))
+            sample = self._dataset_samples[index]
+            sample_x = self._dataset_x[index : index + 1].copy()
+            count = min(len(self._dataset_samples), 64)
+            examples_x = self._dataset_x[:count].copy()
+            dataset_pred = None
+            if self._dataset_pred is not None and index < len(self._dataset_pred):
+                dataset_pred = self._dataset_pred[index].copy()
+            step = int(self.step)
+            epoch = int(self._epoch)
+        model = ActivationModel(arch, activation, arrays)
+        catalog = model.catalog()
+        allowed = [item for item in catalog if item["source"] == source]
+        if not allowed:
+            source = "examples"
+            allowed = [item for item in catalog if item["source"] == "examples"]
+        ids = {item["id"] for item in allowed}
+        if layer_id not in ids:
+            if source == "points":
+                layer_id = "enc2" if model.mode == "deepsets" else "input"
+            else:
+                layer_id = "pool" if model.mode == "deepsets" else "out"
+        if layer_id not in ids:
+            layer_id = allowed[0]["id"]
+        xs = sample_x if source == "points" else examples_x
+        points = np.asarray(model.representations(layer_id, xs, source), dtype=np.float32)
+        pca = _pca3(points)
+        tda = _tda(points, epsilon, int(np.clip(maxdim, 0, 2)))
+        gradient = model.input_gradient(sample_x, int(np.clip(output_index, 0, 2)))
+        importance = np.linalg.norm(gradient, axis=1)
+        prediction = dataset_pred
+        if prediction is None:
+            try:
+                prediction = model.representations("out", sample_x, "examples")[0]
+            except Exception:
+                prediction = None
+        stats = {
+            "shape": [int(points.shape[0]), int(points.shape[1])],
+            "mean": float(np.mean(points)),
+            "std": float(np.std(points)),
+            "norm": float(np.linalg.norm(points)),
+            "n_points": int(points.shape[0]),
+            "dim": int(points.shape[1]),
+        }
+        return {
+            "ok": True,
+            "source": source,
+            "layer_id": layer_id,
+            "layer_catalog": catalog,
+            "pca": pca,
+            "tda": tda,
+            "stats": stats,
+            "formulas": model.formulas(layer_id),
+            "input_points": sample["points"].round(4).tolist(),
+            "input_labels": sample["labels"].astype(int).tolist(),
+            "saliency": {
+                "output_index": int(output_index),
+                "importance": importance.round(5).tolist(),
+                "vectors": gradient.round(5).tolist(),
+                "max_importance": float(importance.max()) if len(importance) else 0.0,
+            },
+            "sample": {
+                "index": index,
+                "composition": sample["composition"],
+                "betti": [int(v) for v in sample["betti"]],
+                "pred": None if prediction is None else [float(v) for v in prediction],
+                "pred_rounded": None if prediction is None else [int(max(0.0, np.floor(float(v) + 0.5))) for v in prediction],
+            },
+            "step": step,
+            "epoch": epoch,
+            "activation": activation,
+            "backend": BACKEND_NAME,
+            "mode": model.mode,
+        }
+
+    def generate_test(
+        self,
+        data: DataConfig,
+        count: int = 24,
+        seed: int = 12345,
+        augment: bool = True,
+    ) -> dict[str, Any]:
+        count = int(np.clip(count, 1, 128))
+        with self._lock:
+            if self.model is None:
+                raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
+            model = self.model
+            step = int(self.step)
+        rng = np.random.default_rng(int(seed) & 0x7FFFFFFF)
+        samples: list[dict[str, Any]] = []
+        x = np.empty((count, data.n_points * 3), dtype=np.float32)
+        y = np.empty((count, 3), dtype=np.float32)
+        for idx in range(count):
+            sample = generate_sample(data, rng, augment=augment)
+            samples.append(sample)
+            x[idx] = sample["points"].reshape(-1)
+            y[idx] = sample["betti"]
+        with self._lock:
+            if self.model is None:
+                raise ValueError("Kein Modell geladen.")
+            pred = self.model.predict(x)
+        shown = min(count, 64)
+        examples = []
+        for idx in range(shown):
+            public = self._public_sample(
+                samples[idx], pred[idx], f"test:{idx}", max_points=128, force_pred=True
+            )
+            if public is not None:
+                public["slot"] = idx
+                examples.append(public)
+        pred_int = np.maximum(np.floor(pred + 0.5), 0.0)
+        limit = int(min(12, max(3, int(y.max()), int(pred_int.max()))))
+        labels = list(range(limit + 1))
+        matrices = []
+        for dim in range(3):
+            matrix = np.zeros((limit + 1, limit + 1), dtype=np.int64)
+            t = np.clip(y[:, dim].astype(int), 0, limit)
+            p = np.clip(pred_int[:, dim].astype(int), 0, limit)
+            for tv, pv in zip(t, p):
+                matrix[int(tv), int(pv)] += 1
+            matrices.append(matrix.tolist())
+        mae = np.mean(np.abs(pred - y), axis=0)
+        return {
+            "ok": True,
+            "count": count,
+            "shown": len(examples),
+            "seed": int(seed),
+            "augment": bool(augment),
+            "examples": examples,
+            "metrics": {
+                "mae": [float(v) for v in mae],
+                "exact": float(np.mean(np.all(pred_int == y, axis=1))),
+                "step": step,
+            },
+            "confusion": {
+                "labels": labels,
+                "matrices": matrices,
+                "correct": [int(np.trace(np.asarray(m).reshape(limit + 1, limit + 1))) for m in matrices],
+                "total": int(count),
+                "exact_correct": int(np.sum(np.all(pred_int == y, axis=1))),
+                "exact_total": int(count),
+                "clipped": bool(np.any(y > limit) or np.any(pred_int > limit)),
+            },
+        }
+
     def export_model_bytes(self) -> tuple[bytes, str]:
         with self._lock:
             if self.model is None:
@@ -617,7 +825,7 @@ class TrainingSession:
             history = [list(entry) for entry in self.history][-4000:]
             meta = {
                 "format": "topolab-model",
-                "version": 1,
+                "version": 2,
                 "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "arch": self.arch,
                 "activation": self.config.net.activation,
@@ -629,10 +837,25 @@ class TrainingSession:
                 "mae": [float(v) for v in self.mae],
                 "exact": float(self.exact),
                 "history": history,
+                "dataset_composition": [
+                    sample["composition"] for sample in self._dataset_samples
+                ],
             }
+            dataset_x = None if self._dataset_x is None else self._dataset_x.copy()
+            dataset_y = None if self._dataset_y is None else self._dataset_y.copy()
+            dataset_labels = (
+                np.stack([sample["labels"] for sample in self._dataset_samples])
+                if self._dataset_samples and self._dataset_x is not None
+                else None
+            )
         buffer = io.BytesIO()
         payload = {f"param_{idx}": array for idx, array in enumerate(arrays)}
         payload["meta"] = np.array(json.dumps(meta, ensure_ascii=False))
+        if dataset_x is not None and dataset_y is not None:
+            payload["dataset_x"] = dataset_x
+            payload["dataset_y"] = dataset_y
+        if dataset_labels is not None:
+            payload["dataset_labels"] = dataset_labels
         np.savez_compressed(buffer, **payload)
         filename = f"topolab-{time.strftime('%Y%m%d-%H%M%S')}.topo.npz"
         return buffer.getvalue(), filename
@@ -650,6 +873,13 @@ class TrainingSession:
                     key=lambda name: int(name.split("_", 1)[1]),
                 )
                 arrays = [archive[name].copy() for name in array_names]
+                dataset_x = archive["dataset_x"].copy() if "dataset_x" in archive.files else None
+                dataset_y = archive["dataset_y"].copy() if "dataset_y" in archive.files else None
+                dataset_labels = (
+                    archive["dataset_labels"].copy()
+                    if "dataset_labels" in archive.files
+                    else None
+                )
         except Exception as exc:
             raise ValueError(f"Modell konnte nicht gelesen werden: {exc}") from exc
 
@@ -740,7 +970,43 @@ class TrainingSession:
             self._step_times.clear()
             self._rng = np.random.default_rng(cfg.data.seed)
             self._clear_dataset_locked()
-            self._ensure_dataset_locked(cfg)
+            restored = False
+            if dataset_x is not None and dataset_y is not None:
+                try:
+                    n_points = int(n_points)
+                    samples = []
+                    compositions = meta.get("dataset_composition") or []
+                    for idx in range(len(dataset_x)):
+                        labels = (
+                            dataset_labels[idx]
+                            if dataset_labels is not None and idx < len(dataset_labels)
+                            else np.zeros(n_points, dtype=np.int16)
+                        )
+                        composition = compositions[idx] if idx < len(compositions) else []
+                        samples.append(
+                            {
+                                "points": np.asarray(dataset_x[idx], dtype=np.float32).reshape(n_points, 3),
+                                "labels": np.asarray(labels, dtype=np.int16),
+                                "betti": np.asarray(dataset_y[idx], dtype=np.float32),
+                                "composition": composition,
+                                "instances": len(composition),
+                                "normalization_radius": 1.0,
+                            }
+                        )
+                    self._dataset_samples = samples
+                    self._dataset_x = np.asarray(dataset_x, dtype=np.float32)
+                    self._dataset_y = np.asarray(dataset_y, dtype=np.float32)
+                    self._dataset_rev = self._data_rev
+                    self._dataset_active = []
+                    self._perm = None
+                    self._cursor = 0
+                    self._epoch = 0
+                    self._refresh_dataset_predictions_locked()
+                    restored = True
+                except Exception:
+                    restored = False
+            if not restored:
+                self._ensure_dataset_locked(cfg)
             if self._dataset_samples:
                 self._sample = self._dataset_samples[0]
                 if (
@@ -807,6 +1073,7 @@ class TrainingSession:
                 "dataset_active": [int(v) for v in self._dataset_active],
                 "dataset_size": int(self.config.data.dataset_size),
                 "epoch": int(self._epoch),
+                "confusion": self._confusion,
                 "history": entries,
                 "reset": bool(reset),
                 "error": self.error,

@@ -23,7 +23,8 @@ RUN uv venv --python 3.12 /opt/topolab-venv \
     && uv pip install --python /opt/topolab-venv/bin/python "torch>=2.5" \
          --index-url https://download.pytorch.org/whl/cpu \
          --extra-index-url https://pypi.org/simple \
-         --index-strategy unsafe-best-match
+         --index-strategy unsafe-best-match \
+    && uv pip install --python /opt/topolab-venv/bin/python "ripser>=0.6,<1"
 
 EXPOSE 8000
 

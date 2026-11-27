@@ -261,6 +261,23 @@ def _bootstrap() -> None:
                 "Für einen neuen Versuch .venv/.torch_import_failed löschen."
             )
 
+    if not _is_musl() and not _has_module(python, "ripser"):
+        try:
+            _run(
+                [
+                    uv,
+                    "pip",
+                    "install",
+                    "--no-config",
+                    "--python",
+                    str(python),
+                    "ripser>=0.6,<1",
+                ],
+                show_log=False,
+            )
+        except SystemExit:
+            _log("ripser nicht verfügbar - TDA-Ansicht bleibt deaktiviert.")
+
     env = os.environ.copy()
     env[MARK] = "1"
     env.setdefault("PYTHONUNBUFFERED", "1")

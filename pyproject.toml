@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 torch = ["torch>=2.5"]
+tda = ["ripser>=0.6,<1"]
 
 [build-system]
 requires = ["hatchling"]

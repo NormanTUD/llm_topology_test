@@ -60,6 +60,14 @@
     </div>
   </header>
 
+  <nav class="tabbar" aria-label="Bereiche">
+    <button class="tab-btn active" data-tab="train">Training</button>
+    <button class="tab-btn" data-tab="analysis">Analyse</button>
+    <button class="tab-btn" data-tab="test">Unseen-Test</button>
+    <button class="tab-btn" data-tab="models">Modelle</button>
+  </nav>
+
+  <div id="tab-train" class="tab-panel active">
   <main class="layout">
     <aside class="panel controls">
       <div class="panel-head">
@@ -67,16 +75,6 @@
         <div class="panel-hint">live editierbar</div>
       </div>
       <div class="control-scroll">
-
-        <div class="model-block">
-          <div class="comp-head"><span>Modell</span><span class="micro" id="model-state">kein Checkpoint</span></div>
-          <div class="model-actions">
-            <button id="btn-save-model" class="btn btn-ghost" type="button">Speichern</button>
-            <label class="btn btn-ghost file-btn" for="model-file">Laden</label>
-            <input id="model-file" type="file" accept=".npz,.topo" hidden />
-          </div>
-          <div class="hint-box">Portables Format: Gewichte, Architektur, Config und Trainingsverlauf.</div>
-        </div>
 
         <div class="preset-block">
           <div class="comp-head"><span>Datensets</span><span class="micro">1 Klick · laden &amp; starten</span></div>
@@ -344,6 +342,114 @@
       <div id="batch-grid" class="batch-grid"><div class="empty-small">Training starten, um den Datensatz zu erzeugen.</div></div>
     </section>
   </main>
+  </div>
+
+  <section id="tab-analysis" class="tab-panel">
+    <div class="lab-page">
+      <div class="lab-title">
+        <div><div class="eyebrow">REPRÄSENTATIONS-LABOR</div><h1>Wie das Netz den Raum faltet</h1></div>
+        <div class="lab-actions"><span id="analysis-status" class="chip-soft">nicht geladen</span><button id="analysis-refresh" class="btn btn-ghost" type="button">Aktualisieren</button></div>
+      </div>
+      <section class="panel confusion-panel">
+        <div class="panel-head"><div><div class="eyebrow">KONFUSION · DATENSATZ</div><h2>Richtig / falsch pro Betti-Dimension</h2></div><div class="chip-soft" id="confusion-exact">–</div></div>
+        <div id="confusion-grid" class="confusion-grid"></div>
+      </section>
+      <div class="lab-grid">
+        <section class="panel lab-controls">
+          <div class="panel-head"><div><div class="eyebrow">SONDE</div><h2>Layer &amp; TDA</h2></div></div>
+          <div class="lab-control-body">
+            <label class="field"><span>Beispiel</span><select id="analysis-sample"></select></label>
+            <label class="field"><span>Quelle</span><select id="analysis-source"><option value="examples">Datensatz-Beispiele</option><option value="points">Punkte einer Probe</option></select></label>
+            <label class="field"><span>Layer</span><select id="analysis-layer"></select></label>
+            <div class="field-row two">
+              <label class="field"><span>maxdim</span><select id="analysis-maxdim"><option value="1">H0 + H1</option><option value="2">H0 + H1 + H2</option></select></label>
+              <label class="field"><span>Saliency für</span><select id="analysis-output"><option value="0">b₀</option><option value="1" selected>b₁</option><option value="2">b₂</option></select></label>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>TDA ε</span><b id="analysis-eps-val">–</b></div>
+              <input id="analysis-epsilon" type="range" min="0" max="1" step="0.001" />
+              <small>Filtrationsradius. Auto-Wert = 25%-Quantil der paarweisen Distanzen.</small>
+            </div>
+            <label class="toggle-row"><span><strong>Live aktualisieren</strong><small>nur wenn dieser Tab sichtbar ist</small></span><input id="analysis-auto" type="checkbox" class="switch" checked /><i></i></label>
+            <div class="hint-box" id="analysis-hint">Analyse wird nur bei sichtbarem Tab berechnet. Wähle ein Beispiel und einen Layer.</div>
+          </div>
+        </section>
+        <section class="panel lab-view">
+          <div class="panel-head"><div><div class="eyebrow">PROJEKTION</div><h2 id="analysis-layer-title">PCA der Aktivierungen</h2></div><div class="segmented lab-axes" id="analysis-axes"><button type="button" data-axes="12" class="active">PC1×PC2</button><button type="button" data-axes="13">PC1×PC3</button><button type="button" data-axes="23">PC2×PC3</button></div></div>
+          <div class="lab-canvas-wrap"><canvas id="analysis-pca"></canvas><div id="analysis-empty" class="chart-empty">Analyse starten …</div></div>
+          <div class="lab-view-foot"><span id="analysis-explained">–</span><span id="analysis-shape">–</span></div>
+        </section>
+        <section class="panel lab-side">
+          <div class="panel-head"><div><div class="eyebrow">TOPOLOGIE</div><h2>TDA &amp; Formeln</h2></div><div class="chip-soft" id="analysis-tda-status">–</div></div>
+          <div class="lab-control-body">
+            <div class="betti-live" id="analysis-betti"></div>
+            <div class="lab-canvas-wrap short"><canvas id="analysis-barcode"></canvas></div>
+            <div id="analysis-stats" class="micro"></div>
+            <div id="analysis-formulas" class="formula-box"></div>
+            <button id="analysis-export" class="btn btn-ghost btn-wide" type="button">Analyse als JSON exportieren</button>
+          </div>
+        </section>
+      </div>
+      <section class="panel">
+        <div class="panel-head"><div><div class="eyebrow">RÜCKPROJEKTION</div><h2>Saliency ∂ŷ/∂x</h2></div><div class="chip-soft" id="analysis-saliency-out">b₁</div></div>
+        <div class="lab-canvas-wrap short"><canvas id="analysis-saliency"></canvas></div>
+        <div class="hint-box" id="analysis-saliency-hint">Farbe = Einfluss der Punkte auf die gewählte Betti-Komponente; Pfeile = Gradientenrichtung.</div>
+      </section>
+    </div>
+  </section>
+
+  <section id="tab-test" class="tab-panel">
+    <div class="lab-page test-page">
+      <div class="lab-title"><div><div class="eyebrow">UNSEEN-TEST</div><h1>Neue Strukturen, nie gesehen</h1></div><div class="chip-soft" id="test-status">bereit</div></div>
+      <section class="panel">
+        <div class="panel-head"><div><div class="eyebrow">TEST-DATENSATZ</div><h2>Generieren &amp; vorhersagen</h2></div></div>
+        <div class="test-form">
+          <label class="field"><span>Preset (optional)</span><select id="test-preset"><option value="">eigene Komposition</option></select></label>
+          <label class="field"><span>Test-Komposition</span><textarea id="test-composition" rows="3">1 torus</textarea></label>
+          <div class="field-row three">
+            <label class="field"><span>Beispiele</span><input id="test-count" type="number" min="1" max="128" step="1" value="24" /></label>
+            <label class="field"><span>Punkte</span><input id="test-npoints" type="number" min="32" max="4096" step="32" value="128" /></label>
+            <label class="field"><span>Seed</span><input id="test-seed" type="number" min="0" step="1" /></label>
+          </div>
+          <label class="toggle-row"><span><strong>Testdaten augmentieren</strong><small>Rotation, Streckung, Verzerrung, Rauschen</small></span><input id="test-augment" type="checkbox" class="switch" checked /><i></i></label>
+          <div class="lab-actions"><button id="test-generate" class="btn btn-primary" type="button">Generieren &amp; testen</button><button id="test-reroll" class="btn btn-ghost" type="button">Neuer Seed</button></div>
+          <div class="hint-box">Syntax: <code>3 circle, 1-2 torus, 2-3 trefoil</code> · Typen: circle, sphere, torus, ntorus, cylinder, trefoil, mobius · optional <code>surface|volume</code>.</div>
+        </div>
+      </section>
+      <section class="panel" id="test-result-panel" style="display:none">
+        <div class="panel-head"><div><div class="eyebrow">TEST-ERGEBNIS</div><h2>Ziel vs. Netz</h2></div><div class="chip-soft" id="test-metrics">–</div></div>
+        <div id="test-confusion" class="confusion-grid"></div>
+        <div id="test-grid" class="batch-grid test-grid"></div>
+      </section>
+    </div>
+  </section>
+
+  <section id="tab-models" class="tab-panel">
+    <div class="lab-page model-page">
+      <div class="lab-title"><div><div class="eyebrow">MODELLE</div><h1>Checkpoints &amp; Handrechnung</h1></div><div class="chip-soft">portables .topo.npz</div></div>
+      <div class="model-layout">
+        <div class="model-stack">
+          <section class="panel model-panel">
+            <div class="panel-head"><div><div class="eyebrow">CHECKPOINT</div><h2>Gesamtes Netz speichern &amp; laden</h2></div><div class="chip-soft" id="model-state">kein Checkpoint</div></div>
+            <div class="model-actions">
+              <button id="btn-save-model" class="btn btn-ghost" type="button">Netz speichern</button>
+              <label class="btn btn-ghost file-btn" for="model-file">Netz laden</label>
+              <input id="model-file" type="file" accept=".npz,.topo" hidden />
+            </div>
+            <div class="hint-box">Enthält Gewichte, Architektur, Config, Trainingsverlauf und den exakten Datensatz. Portables NPZ, auch zwischen PyTorch und NumPy.</div>
+            <div class="lab-actions"><button id="model-open-analysis" class="btn btn-primary" type="button">Zur Analyse</button></div>
+          </section>
+          <section class="panel"><div class="panel-head"><div><div class="eyebrow">INHALT</div><h2>Checkpoint-Details</h2></div></div><div id="model-details" class="model-details">Noch kein Checkpoint geladen.</div></section>
+        </div>
+        <section class="panel"><div class="panel-head"><div><div class="eyebrow">FORMATE</div><h2>Handrechnung</h2></div></div><div class="formula-box">
+          <p><b>Checkpoint:</b> <code>param_i</code> = kanonische Gewichte (NumPy-Orientierung), <code>meta</code> = JSON mit Architektur/Config/Dataset.</p>
+          <p><b>Dense:</b> <code>z = a W + b</code>, <code>a' = φ(z)</code>. Für DeepSets zuerst pro Punkt, dann <code>p = [mean(h); max(h)]</code>.</p>
+          <p><b>Saliency:</b> <code>∂ŷₖ/∂x</code> per Backpropagation durch die exportierten Gewichte. Die Analyse-Seite zeigt die Formeln und einen Matrix-Ausschnitt.</p>
+          <p><b>TDA:</b> Vietoris–Rips auf den hochdimensionalen Aktivierungen; PCA nur zur 3D-Darstellung.</p>
+        </div></section>
+      </div>
+    </div>
+  </section>
 
   <div id="startup-overlay" class="startup-overlay" aria-live="polite">
     <div class="startup-card">
