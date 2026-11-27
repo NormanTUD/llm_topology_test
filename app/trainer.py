@@ -171,9 +171,10 @@ class TrainingSession:
             old = self.config
             arch_changed = old.data.n_points != cfg.data.n_points or old.net != cfg.net
             data_changed = old.data != cfg.data
+            val_size_changed = old.train.val_size != cfg.train.val_size
             self.config = cfg
             self._config_rev += 1
-            if data_changed:
+            if data_changed or val_size_changed:
                 self._data_rev += 1
                 self._val_dirty = True
                 if old.data.seed != cfg.data.seed:
