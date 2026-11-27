@@ -1,0 +1,1252 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+/* ------------------------------------------------------------------ utils */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const PALETTE = [
+  "#22d3ee", "#f472b6", "#a3e635", "#fbbf24", "#a78bfa",
+  "#fb7185", "#34d399", "#60a5fa", "#f97316", "#e879f9",
+];
+const ACT_LABELS = {
+  relu: "ReLU", leaky_relu: "Leaky ReLU", tanh: "Tanh", gelu: "GELU",
+  silu: "SiLU", sigmoid: "Sigmoid", sin: "Sin",
+};
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const fmt = (v, d = 3) => (v == null || !Number.isFinite(+v) ? "–" : (+v).toFixed(d));
+const fmtLoss = (v) => {
+  if (v == null || !Number.isFinite(+v)) return "–";
+  const n = +v;
+  if (n === 0) return "0";
+  if (Math.abs(n) < 0.001 || Math.abs(n) >= 10000) return n.toExponential(2);
+  return n.toFixed(4);
+};
+const fmtInt = (v) => (v == null ? "–" : Math.round(+v).toLocaleString("de-DE"));
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function debounce(fn, ms) {
+  let t = null;
+  const wrapped = (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+  wrapped.flush = (...args) => {
+    clearTimeout(t);
+    fn(...args);
+  };
+  return wrapped;
+}
+
+function toInt(value, fallback) {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+function toFloat(value, fallback) {
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toast(message, isError = false, duration = 3400) {
+  const el = $("#toast");
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle("error", !!isError);
+  el.classList.add("show");
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => el.classList.remove("show"), duration);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText || `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data.detail) {
+        if (Array.isArray(data.detail)) {
+          detail = data.detail.map((d) => d.msg || JSON.stringify(d)).join(" · ");
+        } else {
+          detail = String(data.detail);
+        }
+      }
+    } catch (_) { /* ignore */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/* ------------------------------------------------------------------ state */
+const state = {
+  config: null,
+  snapshot: null,
+  history: [],
+  shapes: null,
+  backend: null,
+  torchAvailable: true,
+  connected: false,
+  lastStep: -1,
+  sampleId: -1,
+  logs: [],
+  chart: { log: false, smooth: true },
+  chartDirty: true,
+  pushing: false,
+  pushPending: false,
+  lastNeedsRestart: false,
+  lastError: null,
+  ws: null,
+  wsRetry: 0,
+};
+
+/* ------------------------------------------------------------- DOM helpers */
+function activeArchMode() {
+  const btn = $("#arch-mode button.active");
+  return btn ? btn.dataset.value : "range";
+}
+
+function setArchMode(mode) {
+  $$("#arch-mode button").forEach((b) => b.classList.toggle("active", b.dataset.value === mode));
+  $("#arch-range").classList.toggle("hidden", mode !== "range");
+  $("#arch-manual").classList.toggle("hidden", mode !== "manual");
+}
+
+function updateInDim() {
+  const cfg = state.config;
+  if (!cfg) return;
+  const dim = cfg.data.n_points * 3;
+  $("#in-dim").textContent = fmtInt(dim);
+}
+
+function updateAutoMixUI() {
+  const on = $("#auto-mix").checked;
+  $$("#composition-list .comp-row").forEach((row) => {
+    row.classList.toggle("disabled", on);
+    $$("input, select", row).forEach((el) => { el.disabled = on; });
+    const del = $(".row-del", row);
+    if (del) del.disabled = on;
+  });
+}
+
+/* --------------------------------------------------------------- form fill */
+function shapeOptions() {
+  const order = state.shapes?.order || [];
+  const specs = state.shapes?.specs || {};
+  const options = [];
+  for (const key of order) {
+    if (key === "ntorus") {
+      options.push({ value: "ntorus:1", label: "n-Torus T¹" });
+      options.push({ value: "ntorus:2", label: "n-Torus T²" });
+    } else {
+      options.push({ value: key, label: specs[key]?.label || key });
+    }
+  }
+  return options;
+}
+
+function makeCompRow(row, index) {
+  const el = document.createElement("div");
+  el.className = "comp-row";
+  el.dataset.index = String(index);
+  const typeValue = row.type === "ntorus" ? `ntorus:${row.n || 2}` : row.type;
+  const options = shapeOptions();
+  el.innerHTML = `
+    <select class="comp-type" title="Formtyp">
+      ${options.map((o) => `<option value="${esc(o.value)}" ${o.value === typeValue ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+    </select>
+    <input class="comp-cmin" type="number" min="0" max="64" step="1" value="${row.count_min}" title="Anzahl min">
+    <input class="comp-cmax" type="number" min="0" max="64" step="1" value="${row.count_max}" title="Anzahl max">
+    <input class="comp-smin" type="number" min="0.05" max="12" step="0.05" value="${row.size_min}" title="Größe min">
+    <input class="comp-smax" type="number" min="0.05" max="12" step="0.05" value="${row.size_max}" title="Größe max">
+    <select class="comp-mode" title="Oberfläche oder Volumen">
+      <option value="surface" ${row.mode === "surface" ? "selected" : ""}>Fläche</option>
+      <option value="volume" ${row.mode === "volume" ? "selected" : ""}>Volumen</option>
+    </select>
+    <button class="row-del" type="button" title="Form entfernen" aria-label="Form entfernen">×</button>
+  `;
+  return el;
+}
+
+function renderComposition() {
+  const list = $("#composition-list");
+  if (!list || !state.config) return;
+  list.innerHTML = "";
+  const header = document.createElement("div");
+  header.className = "comp-header";
+  header.innerHTML = "<span>Typ</span><span>Anz−</span><span>Anz+</span><span>Gr−</span><span>Gr+</span><span>Modus</span><span></span>";
+  list.appendChild(header);
+  const rows = state.config.data.composition || [];
+  rows.forEach((row, idx) => list.appendChild(makeCompRow(row, idx)));
+  updateAutoMixUI();
+  updateCompSummary();
+}
+
+function readComposition() {
+  return $$("#composition-list .comp-row").map((row, idx) => {
+    const raw = $(".comp-type", row).value;
+    const isN = raw.startsWith("ntorus:");
+    const type = isN ? "ntorus" : raw;
+    const n = isN ? toInt(raw.split(":")[1], 2) : 2;
+    return {
+      type,
+      n,
+      count_min: clamp(toInt($(".comp-cmin", row).value, 1), 0, 64),
+      count_max: clamp(toInt($(".comp-cmax", row).value, 1), 0, 64),
+      size_min: clamp(toFloat($(".comp-smin", row).value, 0.7), 0.05, 100),
+      size_max: clamp(toFloat($(".comp-smax", row).value, 1.0), 0.05, 100),
+      mode: $(".comp-mode", row).value,
+    };
+  });
+}
+
+function bettiFor(kind, mode, n = 2) {
+  if (kind === "ntorus") {
+    if (mode === "surface") return [1, n, (n * (n - 1)) / 2];
+    return [1, 1, 0];
+  }
+  const spec = state.shapes?.specs?.[kind];
+  if (!spec) return [0, 0, 0];
+  return mode === "volume" ? spec.betti_volume : spec.betti_surface;
+}
+
+function updateCompSummary() {
+  if (!state.shapes) return;
+  const el = $("#comp-summary");
+  if (!el) return;
+  if ($("#auto-mix")?.checked) {
+    el.textContent = "Auto-Mix aktiv – die konkrete Probe steht live im Viewer.";
+    return;
+  }
+  const rows = readComposition();
+  let minTotal = 0;
+  let maxTotal = 0;
+  let fixed = true;
+  const total = [0, 0, 0];
+  for (const row of rows) {
+    minTotal += row.count_min;
+    maxTotal += row.count_max;
+    if (row.count_min !== row.count_max) fixed = false;
+    const b = bettiFor(row.type, row.mode, row.n);
+    for (let i = 0; i < 3; i++) total[i] += b[i] * row.count_max;
+  }
+  if (fixed) {
+    el.textContent = `${maxTotal} Instanz${maxTotal === 1 ? "" : "en"} · erwartet b = (${total.join(", ")})`;
+  } else {
+    el.textContent = `${minTotal}–${maxTotal} Instanzen · Betti variiert mit der Probe.`;
+  }
+}
+
+function hydrateForm() {
+  const cfg = state.config;
+  if (!cfg) return;
+  $("#n-points").value = cfg.data.n_points;
+  $("#seed").value = cfg.data.seed;
+  $("#auto-mix").checked = !!cfg.data.auto_mix;
+  renderComposition();
+
+  setArchMode(cfg.net.arch_mode);
+  $("#layers-min").value = cfg.net.layers_min;
+  $("#layers-max").value = cfg.net.layers_max;
+  $("#width-min").value = cfg.net.width_min;
+  $("#width-max").value = cfg.net.width_max;
+  $("#manual-widths").value = (cfg.net.manual_widths || []).join(", ");
+  $("#activation").value = cfg.net.activation;
+
+  setSlider("#rot-jitter", "#rot-val", cfg.data.rotate_jitter, true);
+  setSlider("#scale-jitter", "#scale-val", cfg.data.scale_jitter, true);
+  setSlider("#deform", "#deform-val", cfg.data.deform, true);
+  setSlider("#noise", "#noise-val", cfg.data.noise, true);
+
+  $("#optimizer").value = cfg.train.optimizer;
+  $("#loss").value = cfg.train.loss;
+  $("#lr").value = cfg.train.lr;
+  $("#batch-size").value = cfg.train.batch_size;
+  $("#val-every").value = cfg.train.val_every;
+  $("#val-size").value = cfg.train.val_size;
+  $("#steps-per-sec").value = cfg.train.steps_per_sec;
+  $("#weight-decay").value = cfg.train.weight_decay;
+  $("#grad-clip").value = cfg.train.grad_clip;
+
+  updateInDim();
+  updateAutoMixUI();
+  updateCompSummary();
+  $("#m-train-sub").textContent = cfg.train.loss.toUpperCase();
+  $("#m-val-sub").textContent = `alle ${cfg.train.val_every}`;
+}
+
+function setSlider(inputSel, labelSel, value, percent) {
+  const input = $(inputSel);
+  const label = $(labelSel);
+  if (!input) return;
+  input.value = value;
+  if (label) label.textContent = percent ? `${Math.round(value * 100)}%` : value;
+}
+
+function collectConfig() {
+  const base = state.config ? JSON.parse(JSON.stringify(state.config)) : {};
+  const composition = readComposition();
+  const manualRaw = $("#manual-widths").value.trim();
+  const manualWidths = manualRaw
+    ? manualRaw.split(/[,\s]+/).map((v) => parseInt(v, 10)).filter(Number.isFinite)
+    : [];
+  return {
+    ...base,
+    data: {
+      ...(base.data || {}),
+      composition: composition.length ? composition : [{ type: "torus", count_min: 1, count_max: 1, size_min: 0.7, size_max: 1.0, mode: "surface", n: 2 }],
+      auto_mix: $("#auto-mix").checked,
+      n_points: clamp(toInt($("#n-points").value, 256), 32, 4096),
+      noise: clamp(toFloat($("#noise").value, 0), 0, 0.3),
+      deform: clamp(toFloat($("#deform").value, 0), 0, 1),
+      rotate_jitter: clamp(toFloat($("#rot-jitter").value, 1), 0, 1),
+      scale_jitter: clamp(toFloat($("#scale-jitter").value, 0.15), 0, 1),
+      seed: clamp(toInt($("#seed").value, 7), 0, 2147483647),
+    },
+    net: {
+      ...(base.net || {}),
+      arch_mode: activeArchMode(),
+      layers_min: clamp(toInt($("#layers-min").value, 0), 0, 6),
+      layers_max: clamp(toInt($("#layers-max").value, 0), 0, 6),
+      width_min: clamp(toInt($("#width-min").value, 8), 8, 2048),
+      width_max: clamp(toInt($("#width-max").value, 8), 8, 2048),
+      manual_widths: manualWidths,
+      activation: $("#activation").value,
+    },
+    train: {
+      ...(base.train || {}),
+      optimizer: $("#optimizer").value,
+      loss: $("#loss").value,
+      lr: clamp(toFloat($("#lr").value, 1e-3), 1e-8, 1),
+      batch_size: clamp(toInt($("#batch-size").value, 32), 1, 512),
+      val_every: clamp(toInt($("#val-every").value, 25), 1, 2000),
+      val_size: clamp(toInt($("#val-size").value, 192), 16, 2048),
+      steps_per_sec: clamp(toFloat($("#steps-per-sec").value, 0), 0, 2000),
+      weight_decay: clamp(toFloat($("#weight-decay").value, 0), 0, 0.1),
+      grad_clip: clamp(toFloat($("#grad-clip").value, 1), 0, 100),
+    },
+  };
+}
+
+async function pushConfig() {
+  if (!state.config) return;
+  if (state.pushing) {
+    state.pushPending = true;
+    return;
+  }
+  state.pushing = true;
+  try {
+    const cfg = collectConfig();
+    const res = await api("/api/config", cfg);
+    if (res.config) state.config = res.config;
+    if (res.snapshot) applySnapshot(res.snapshot);
+    updateInDim();
+    updateCompSummary();
+  } catch (err) {
+    toast(err.message || "Konfiguration ungültig", true);
+  } finally {
+    state.pushing = false;
+    if (state.pushPending) {
+      state.pushPending = false;
+      pushConfig();
+    }
+  }
+}
+const pushConfigSoon = debounce(pushConfig, 180);
+
+/* --------------------------------------------------------------- controls */
+function bindControls() {
+  $("#btn-start").addEventListener("click", async () => {
+    const running = state.snapshot?.running;
+    try {
+      const res = await api(running ? "/api/session/pause" : "/api/session/start", {});
+      applySnapshot(res);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $("#btn-reset").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/session/reset", {});
+      state.history = [];
+      state.lastStep = -1;
+      state.logs = [];
+      applySnapshot(res);
+      renderSampleLog();
+      toast("Training und Modell zurückgesetzt");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $("#btn-preview").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/preview", {});
+      applySnapshot(res);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $("#btn-add-shape").addEventListener("click", () => {
+    const row = { type: "torus", count_min: 1, count_max: 1, size_min: 0.6, size_max: 1.0, mode: "surface", n: 2 };
+    const list = $("#composition-list");
+    const count = $$(".comp-row", list).length;
+    const node = makeCompRow(row, count);
+    list.appendChild(node);
+    updateCompSummary();
+    pushConfig();
+  });
+
+  $("#composition-list").addEventListener("change", (ev) => {
+    if (ev.target.closest(".comp-row")) {
+      updateCompSummary();
+      pushConfigSoon();
+    }
+  });
+  $("#composition-list").addEventListener("input", (ev) => {
+    if (ev.target.closest(".comp-row")) {
+      updateCompSummary();
+      pushConfigSoon();
+    }
+  });
+  $("#composition-list").addEventListener("click", (ev) => {
+    const del = ev.target.closest(".row-del");
+    if (!del) return;
+    const row = del.closest(".comp-row");
+    if (row) row.remove();
+    if (!$$("#composition-list .comp-row").length) {
+      const list = $("#composition-list");
+      list.appendChild(makeCompRow({ type: "torus", count_min: 1, count_max: 1, size_min: 0.7, size_max: 1.0, mode: "surface", n: 2 }, 0));
+    }
+    updateCompSummary();
+    pushConfig();
+  });
+
+  $("#auto-mix").addEventListener("change", () => {
+    updateAutoMixUI();
+    updateCompSummary();
+    pushConfig();
+  });
+
+  $("#n-points").addEventListener("input", () => { updateInDim(); pushConfigSoon(); });
+  $("#n-points").addEventListener("change", () => pushConfigSoon.flush());
+  $("#seed").addEventListener("change", () => pushConfigSoon.flush());
+
+  $$("#arch-mode button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setArchMode(btn.dataset.value);
+      pushConfig();
+    });
+  });
+  ["layers-min", "layers-max", "width-min", "width-max", "manual-widths", "activation"].forEach((id) => {
+    const el = document.getElementById(id);
+    el.addEventListener("input", () => pushConfigSoon());
+    el.addEventListener("change", () => pushConfigSoon.flush());
+  });
+
+  bindSlider("#rot-jitter", "#rot-val", true);
+  bindSlider("#scale-jitter", "#scale-val", true);
+  bindSlider("#deform", "#deform-val", true);
+  bindSlider("#noise", "#noise-val", true);
+
+  ["optimizer", "loss", "lr", "batch-size", "val-every", "val-size", "steps-per-sec", "weight-decay", "grad-clip"].forEach((id) => {
+    const el = document.getElementById(id);
+    el.addEventListener("input", () => pushConfigSoon());
+    el.addEventListener("change", () => pushConfigSoon.flush());
+  });
+
+  $("#view-rotate").addEventListener("change", (ev) => {
+    if (viewer) viewer.controls.autoRotate = ev.target.checked;
+  });
+  $("#view-grid").addEventListener("change", (ev) => {
+    if (viewer) viewer.grid.visible = ev.target.checked;
+  });
+  $("#view-glow").addEventListener("input", (ev) => {
+    if (!viewer) return;
+    viewer.pointScale = toFloat(ev.target.value, 1.25);
+    viewer.material.uniforms.uSize.value = viewer.pointScale;
+  });
+
+  $("#chart-log").addEventListener("click", () => {
+    state.chart.log = !state.chart.log;
+    $("#chart-log").classList.toggle("active", state.chart.log);
+    state.chartDirty = true;
+  });
+  $("#chart-smooth").addEventListener("click", () => {
+    state.chart.smooth = !state.chart.smooth;
+    $("#chart-smooth").classList.toggle("active", state.chart.smooth);
+    state.chartDirty = true;
+  });
+
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") $("#toast")?.classList.remove("show");
+  });
+}
+
+function bindSlider(inputSel, labelSel, percent) {
+  const input = $(inputSel);
+  const label = $(labelSel);
+  if (!input) return;
+  const update = () => {
+    label.textContent = percent ? `${Math.round(toFloat(input.value, 0) * 100)}%` : input.value;
+    pushConfigSoon();
+  };
+  input.addEventListener("input", update);
+  input.addEventListener("change", () => pushConfigSoon.flush());
+}
+
+/* ------------------------------------------------------------- betti setup */
+function buildBettiCompare() {
+  const wrap = $("#betti-compare");
+  wrap.innerHTML = "";
+  ["b₀", "b₁", "b₂"].forEach((label, idx) => {
+    const row = document.createElement("div");
+    row.className = `betti-row b${idx}`;
+    row.dataset.i = String(idx);
+    row.innerHTML = `
+      <div class="betti-label">${label}</div>
+      <div class="betti-track"><div class="betti-fill"></div><div class="betti-target"></div></div>
+      <div class="betti-values"><span class="t">–</span><span class="p">–</span><span class="e">–</span></div>
+    `;
+    wrap.appendChild(row);
+  });
+}
+
+function updateBettiCompare(target, pred) {
+  $$("#betti-compare .betti-row").forEach((row, idx) => {
+    const t = target ? target[idx] : null;
+    const p = pred ? pred[idx] : null;
+    const max = Math.max(Number(t) || 0, Number(p) || 0, 1);
+    const fill = $(".betti-fill", row);
+    const marker = $(".betti-target", row);
+    const tEl = $(".t", row);
+    const pEl = $(".p", row);
+    const eEl = $(".e", row);
+    fill.style.width = p == null ? "0%" : `${clamp((p / max) * 100, 0, 100)}%`;
+    marker.style.left = t == null ? "-10px" : `${clamp((t / max) * 100, 0, 100)}%`;
+    tEl.textContent = t == null ? "–" : t;
+    pEl.textContent = p == null ? "–" : p;
+    if (t == null || p == null) {
+      eEl.textContent = "–";
+      eEl.className = "e";
+    } else {
+      const d = p - t;
+      eEl.textContent = d === 0 ? "ok" : (d > 0 ? `+${d}` : String(d));
+      eEl.className = `e ${d === 0 ? "ok" : "no"}`;
+    }
+  });
+}
+
+/* ---------------------------------------------------------------- snapshot */
+function appendHistory(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length < 5) continue;
+    const step = Number(entry[0]);
+    if (!Number.isFinite(step) || step <= state.lastStep) continue;
+    state.history.push(entry);
+    state.lastStep = step;
+  }
+  if (state.history.length > 16000) state.history.splice(0, state.history.length - 16000);
+}
+
+function applySnapshot(snapshot, opts = {}) {
+  if (!snapshot) return;
+  if (snapshot.reset) {
+    state.history = [];
+    state.lastStep = -1;
+    state.logs = [];
+  }
+  if (snapshot.step < state.lastStep && !snapshot.reset) {
+    state.history = [];
+    state.lastStep = -1;
+  }
+  appendHistory(snapshot.history);
+  if (snapshot.step > state.lastStep) state.lastStep = snapshot.step;
+
+  state.snapshot = snapshot;
+  if (snapshot.backend) state.backend = snapshot.backend;
+
+  renderStatus(snapshot);
+  renderArch(snapshot.arch, snapshot.needs_restart);
+
+  if (snapshot.error && snapshot.error !== state.lastError) {
+    toast(snapshot.error, true, 5000);
+    state.lastError = snapshot.error;
+  }
+  if (!snapshot.error) state.lastError = null;
+
+  if (snapshot.sample && snapshot.sample.id !== state.sampleId) {
+    state.sampleId = snapshot.sample.id;
+    renderSample(snapshot.sample, snapshot);
+  } else if (snapshot.sample && snapshot.sample.id === state.sampleId && snapshot.sample.pred) {
+    updatePredictionOnly(snapshot.sample);
+  }
+
+  if (snapshot.reset) {
+    renderSampleLog();
+  }
+  state.chartDirty = true;
+}
+
+function renderStatus(s) {
+  const running = !!s.running;
+  const hasError = !!s.error;
+  let status = s.status || (running ? "running" : "idle");
+  if (hasError) status = "error";
+  const pill = $("#status-pill");
+  pill.className = `status-pill ${status}`;
+  const labels = { running: "Läuft", paused: "Pausiert", idle: "Bereit", error: "Fehler" };
+  $("#status-text").textContent = labels[status] || status;
+  $("#foot-status").textContent = labels[status] || status;
+  $("#run-state").textContent = labels[status] || status;
+
+  $("#top-step").textContent = fmtInt(s.step || 0);
+  $("#top-sps").textContent = running ? fmt(s.sps, 1) : "0";
+  $("#m-sps").textContent = running ? fmt(s.sps, 1) : "0";
+  $("#m-train").textContent = fmtLoss(s.train_loss);
+  $("#m-val").textContent = fmtLoss(s.val_loss);
+  $("#m-mae").textContent = s.mae ? fmt(s.mae.reduce((a, b) => a + b, 0) / 3, 3) : "–";
+  $("#m-mae").title = s.mae ? `b₀ ${fmt(s.mae[0], 3)} · b₁ ${fmt(s.mae[1], 3)} · b₂ ${fmt(s.mae[2], 3)}` : "";
+  $("#m-exact").textContent = s.exact == null ? "–" : `${(s.exact * 100).toFixed(1)}%`;
+  $("#m-params").textContent = s.arch?.params != null ? fmtInt(s.arch.params) : "–";
+  $("#best-val").textContent = `best ${fmtLoss(s.best_val)}`;
+  $("#m-train-sub").textContent = (state.config?.train?.loss || "mse").toUpperCase();
+  $("#m-val-sub").textContent = `alle ${state.config?.train?.val_every ?? "–"}`;
+
+  const exactMetric = $("#m-exact").closest(".metric");
+  if (exactMetric) {
+    exactMetric.classList.toggle("good", s.exact != null && s.exact >= 0.9);
+    exactMetric.classList.toggle("bad", s.exact != null && s.exact < 0.35 && (s.step || 0) > 50);
+  }
+
+  const btn = $("#btn-start");
+  const label = $("#btn-start-label");
+  const ico = $("#btn-start-ico");
+  btn.classList.toggle("running", running);
+  if (running) {
+    label.textContent = "Pause";
+    ico.textContent = "❚❚";
+  } else if (s.needs_restart) {
+    label.textContent = "Neu starten";
+    ico.textContent = "▶";
+  } else if (s.status === "paused") {
+    label.textContent = "Fortsetzen";
+    ico.textContent = "▶";
+  } else {
+    label.textContent = "Training starten";
+    ico.textContent = "▶";
+  }
+
+  $("#restart-chip").classList.toggle("hidden", !s.needs_restart);
+  if (s.needs_restart !== state.lastNeedsRestart) {
+    if (s.needs_restart) toast("Änderung erfordert einen Neustart des Modells");
+    state.lastNeedsRestart = s.needs_restart;
+  }
+}
+
+function renderArch(arch, needsRestart) {
+  const strip = $("#arch-strip");
+  const visual = $("#arch-visual");
+  if (!arch) {
+    strip.innerHTML = `<span class="empty-small">Architektur wird beim Start gezogen</span>`;
+    visual.innerHTML = `<span class="empty-small">–</span>`;
+    $("#arch-act").textContent = "–";
+    $("#arch-backend").textContent = "–";
+    $("#arch-params").textContent = "–";
+    $("#param-count").textContent = "–";
+    $("#foot-arch").textContent = "–";
+    return;
+  }
+  const widths = arch.widths || [];
+  const hidden = widths.slice(1, -1);
+  const act = ACT_LABELS[arch.activation] || arch.activation;
+  $("#arch-act").textContent = act;
+  $("#arch-backend").textContent = `${arch.backend}${needsRestart ? " · Neustart nötig" : ""}`;
+  $("#arch-params").textContent = `${fmtInt(arch.params)} Parameter`;
+  $("#param-count").textContent = fmtInt(arch.params);
+  $("#foot-arch").textContent = `${hidden.length} hidden · ${act}`;
+
+  strip.innerHTML = `
+    <span class="arch-pill">in ${fmtInt(widths[0])}</span>
+    ${hidden.map((w) => `<span class="arch-pill">${fmtInt(w)}</span>`).join("")}
+    <span class="arch-pill act">${esc(act)}</span>
+    <span class="arch-pill out">out ${fmtInt(widths[widths.length - 1])}</span>
+  `;
+
+  visual.innerHTML = "";
+  widths.forEach((w, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement("span");
+      sep.className = "arch-sep";
+      sep.textContent = "›";
+      visual.appendChild(sep);
+    }
+    const box = document.createElement("div");
+    const isOut = idx === widths.length - 1;
+    box.className = `arch-layer${isOut ? " out" : ""}`;
+    box.innerHTML = `${fmtInt(w)}<small>${idx === 0 ? "in" : isOut ? "out" : "dense"}</small>`;
+    visual.appendChild(box);
+  });
+}
+
+function renderChips(composition) {
+  const wrap = $("#composition-chips");
+  if (!wrap) return;
+  if (!composition || !composition.length) {
+    wrap.innerHTML = `<span class="chip"><i></i>keine Probe</span>`;
+    return;
+  }
+  wrap.innerHTML = composition.map((c) => {
+    const color = PALETTE[(c.index || 0) % PALETTE.length];
+    const mode = c.mode === "volume" ? "vol" : "fl";
+    return `<span class="chip"><i style="background:${color};box-shadow:0 0 8px ${color}"></i>${esc(c.short)} <b>${mode}</b> <span class="chip-betti">(${c.betti.join(",")})</span></span>`;
+  }).join("");
+}
+
+function renderSample(sample, snapshot) {
+  renderChips(sample.composition);
+  viewerSetSample(sample);
+
+  const target = sample.betti;
+  const pred = sample.pred_rounded;
+  const predText = pred ? `[${pred.join(", ")}]` : "–";
+  $("#theory-betti").textContent = `[${target.join(", ")}]`;
+  $("#pred-betti").textContent = predText;
+  for (let i = 0; i < 3; i++) {
+    const t = $(`#mini-b${i}`);
+    const p = $(`#mini-p${i}`);
+    if (t) t.textContent = target[i];
+    if (p) p.textContent = pred ? pred[i] : "–";
+  }
+  updateBettiCompare(target, pred);
+  updatePredictionOnly(sample);
+
+  const n = sample.points.length / 3;
+  $("#viewer-caption").textContent = `${fmtInt(n)} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}`;
+  $("#foot-sample").textContent = `#${sample.id} · ${fmtInt(n)} P.`;
+  $("#sample-title").textContent = `Probe #${sample.id}`;
+
+  if (pred) {
+    const err = pred.reduce((acc, v, i) => acc + Math.abs(v - target[i]), 0);
+    state.logs.unshift({
+      step: snapshot?.step ?? state.snapshot?.step ?? 0,
+      target: target.slice(),
+      pred: pred.slice(),
+      error: err,
+    });
+    if (state.logs.length > 6) state.logs.length = 6;
+    renderSampleLog();
+  }
+}
+
+function updatePredictionOnly(sample) {
+  const target = sample.betti;
+  const pred = sample.pred_rounded;
+  if (!pred) {
+    $("#pred-error").textContent = "wartet";
+    $("#pred-error").classList.remove("good");
+    return;
+  }
+  const err = pred.reduce((acc, v, i) => acc + Math.abs(v - target[i]), 0);
+  $("#pred-error").textContent = err === 0 ? "perfekt" : `Δ ${err}`;
+  $("#pred-error").style.color = err === 0 ? "var(--lime)" : "";
+  updateBettiCompare(target, pred);
+}
+
+function renderSampleLog() {
+  const wrap = $("#sample-log");
+  if (!wrap) return;
+  if (!state.logs.length) {
+    wrap.innerHTML = `<div class="empty-small">Noch keine Proben</div>`;
+    return;
+  }
+  wrap.innerHTML = state.logs.map((row) => {
+    const t = row.target.join(",");
+    const p = row.pred.join(",");
+    return `<div class="log-row">
+      <span>#${row.step}</span>
+      <b>${t} <span class="log-pred">→ ${p}</span></b>
+      <span class="${row.error === 0 ? "log-ok" : "log-bad"}">${row.error === 0 ? "ok" : `Δ${row.error}`}</span>
+    </div>`;
+  }).join("");
+}
+
+/* ------------------------------------------------------------------- chart */
+function fitCanvas(canvas) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, canvas.clientWidth);
+  const h = Math.max(1, canvas.clientHeight);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+function niceTick(v) {
+  if (!Number.isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if (a === 0) return "0";
+  if (a >= 1000 || a < 0.001) return v.toExponential(1);
+  if (a >= 100) return v.toFixed(0);
+  if (a >= 1) return v.toFixed(1);
+  return v.toFixed(3);
+}
+
+function drawChart() {
+  const canvas = $("#loss-chart");
+  const empty = $("#chart-empty");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+
+  const hist = state.history.slice(-3000);
+  if (!hist.length) {
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  const train = [];
+  const val = [];
+  let ema = null;
+  for (const entry of hist) {
+    const step = entry[0];
+    const tr = Number(entry[1]);
+    const va = entry[2] == null ? null : Number(entry[2]);
+    if (state.chart.smooth) {
+      ema = ema == null ? tr : ema + 0.12 * (tr - ema);
+    }
+    train.push([step, Math.max(state.chart.smooth ? ema : tr, 1e-9)]);
+    if (va != null && Number.isFinite(va)) val.push([step, Math.max(va, 1e-9)]);
+  }
+
+  const all = train.map((d) => d[1]).concat(val.map((d) => d[1]));
+  let min = Math.min(...all);
+  let max = Math.max(...all);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return;
+  if (min === max) {
+    min *= 0.7;
+    max *= 1.3;
+  }
+  const log = state.chart.log;
+  if (log) {
+    min = Math.max(min, 1e-9);
+    max = Math.max(max, min * 10);
+  }
+  const y0 = log ? Math.log10(min) : min;
+  const y1 = log ? Math.log10(max) : max;
+  const yPad = (y1 - y0) * 0.12 || 0.1;
+  const lo = y0 - yPad;
+  const hi = y1 + yPad;
+  const steps = train.map((d) => d[0]);
+  const xMin = Math.min(...steps);
+  const xMax = Math.max(...steps);
+  const xSpan = Math.max(1, xMax - xMin);
+
+  const padL = 38;
+  const padR = 7;
+  const padT = 8;
+  const padB = 18;
+  const plotW = Math.max(1, w - padL - padR);
+  const plotH = Math.max(1, h - padT - padB);
+  const px = (step) => padL + ((step - xMin) / xSpan) * plotW;
+  const py = (v) => {
+    const t = ((log ? Math.log10(v) : v) - lo) / Math.max(1e-9, hi - lo);
+    return padT + (1 - t) * plotH;
+  };
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(148,163,184,0.10)";
+  ctx.lineWidth = 1;
+  ctx.font = "9px ui-monospace, monospace";
+  ctx.fillStyle = "rgba(148,163,184,0.62)";
+  for (let i = 0; i <= 4; i++) {
+    const t = i / 4;
+    const y = padT + t * plotH;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(w - padR, y);
+    ctx.stroke();
+    const value = log ? 10 ** (hi - t * (hi - lo)) : hi - t * (hi - lo);
+    ctx.fillText(niceTick(value), 2, y + 3);
+  }
+  for (let i = 0; i <= 2; i++) {
+    const t = i / 2;
+    const x = padL + t * plotW;
+    ctx.strokeStyle = "rgba(148,163,184,0.045)";
+    ctx.beginPath();
+    ctx.moveTo(x, padT);
+    ctx.lineTo(x, h - padB);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(148,163,184,0.5)";
+    const label = Math.round(xMin + t * xSpan);
+    const align = i === 0 ? "left" : i === 2 ? "right" : "center";
+    ctx.textAlign = align;
+    ctx.fillText(String(label), x, h - 4);
+  }
+  ctx.textAlign = "left";
+  ctx.restore();
+
+  const trim = train.length > 2400 ? Math.ceil(train.length / 2400) : 1;
+  const trainPts = train.filter((_, i) => i % trim === 0 || i === train.length - 1);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, plotW, plotH);
+  ctx.clip();
+
+  const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+  grad.addColorStop(0, "rgba(34,211,238,0.20)");
+  grad.addColorStop(1, "rgba(34,211,238,0.00)");
+  ctx.beginPath();
+  trainPts.forEach(([step, v], i) => {
+    const x = px(step);
+    const y = py(v);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.lineTo(px(trainPts[trainPts.length - 1][0]), h - padB);
+  ctx.lineTo(px(trainPts[0][0]), h - padB);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.beginPath();
+  trainPts.forEach(([step, v], i) => {
+    const x = px(step);
+    const y = py(v);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = "rgba(34,211,238,0.26)";
+  ctx.lineWidth = 5;
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  ctx.strokeStyle = "#22d3ee";
+  ctx.lineWidth = 1.5;
+  ctx.shadowColor = "rgba(34,211,238,0.75)";
+  ctx.shadowBlur = 7;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  if (val.length) {
+    ctx.beginPath();
+    val.forEach(([step, v], i) => {
+      const x = px(step);
+      const y = py(v);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "rgba(244,114,182,0.92)";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([3, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    val.forEach(([step, v]) => {
+      ctx.beginPath();
+      ctx.arc(px(step), py(v), 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = "#f472b6";
+      ctx.fill();
+    });
+  }
+
+  const last = trainPts[trainPts.length - 1];
+  if (last) {
+    ctx.beginPath();
+    ctx.arc(px(last[0]), py(last[1]), 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = "#22d3ee";
+    ctx.shadowColor = "rgba(34,211,238,0.9)";
+    ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+  ctx.restore();
+}
+
+/* ------------------------------------------------------------------- viewer */
+let viewer = null;
+
+function initViewer() {
+  const container = $("#viewport");
+  if (!container) return;
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+  } catch (err) {
+    container.innerHTML = `<div class="chart-empty">WebGL ist in diesem Browser nicht verfügbar.</div>`;
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x000000, 0);
+  container.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(44, 1, 0.01, 100);
+  camera.position.set(2.5, 1.8, 2.9);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.075;
+  controls.enablePan = false;
+  controls.minDistance = 1.5;
+  controls.maxDistance = 8.0;
+  controls.autoRotate = true;
+  controls.autoRotateSpeed = 0.55;
+  controls.rotateSpeed = 0.62;
+  controls.target.set(0, 0, 0);
+
+  const grid = new THREE.GridHelper(8, 32, 0x155e75, 0x0f172a);
+  grid.position.y = -1.62;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.22;
+  grid.material.depthWrite = false;
+  scene.add(grid);
+
+  const halo = new THREE.Mesh(
+    new THREE.SphereGeometry(1.06, 28, 18),
+    new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.035, depthWrite: false })
+  );
+  scene.add(halo);
+
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(1.55, 0.0025, 6, 120),
+    new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.24, depthWrite: false })
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = -1.6;
+  scene.add(ring);
+
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uSize: { value: 1.25 },
+      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+      uFlash: { value: 0.0 },
+    },
+    vertexShader: `
+      uniform float uSize;
+      uniform float uPixelRatio;
+      uniform float uFlash;
+      attribute vec3 color;
+      varying vec3 vColor;
+      void main() {
+        vColor = color;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = uSize * uPixelRatio * (40.0 / max(0.55, -mv.z)) * (1.0 + 0.38 * uFlash);
+        gl_PointSize = clamp(gl_PointSize, 1.0, 26.0);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uFlash;
+      varying vec3 vColor;
+      void main() {
+        vec2 p = gl_PointCoord - vec2(0.5);
+        float d = length(p);
+        float core = smoothstep(0.5, 0.10, d);
+        float halo = smoothstep(0.5, 0.0, d);
+        float alpha = core * 0.82 + halo * (0.26 + 0.32 * uFlash);
+        if (alpha < 0.012) discard;
+        vec3 col = vColor * (0.82 + 0.55 * uFlash);
+        gl_FragColor = vec4(col, alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+
+  const geometry = new THREE.BufferGeometry();
+  const points = new THREE.Points(geometry, material);
+  points.frustumCulled = false;
+  scene.add(points);
+
+  viewer = {
+    renderer, scene, camera, controls, grid, halo, ring, points, material,
+    geometry, flash: 0, pointScale: 1.25, lastTime: performance.now(),
+  };
+
+  const resize = () => {
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+    material.uniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  };
+  resize();
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(container);
+  window.addEventListener("resize", resize);
+
+  if (state.snapshot?.sample) viewerSetSample(state.snapshot.sample);
+}
+
+function viewerSetSample(sample) {
+  if (!viewer || !sample || !sample.points?.length) return;
+  const count = Math.floor(sample.points.length / 3);
+  const positions = new Float32Array(sample.points);
+  const colors = new Float32Array(count * 3);
+  const color = new THREE.Color();
+  for (let i = 0; i < count; i++) {
+    const label = sample.labels?.[i] ?? 0;
+    color.set(PALETTE[label % PALETTE.length]);
+    colors[i * 3 + 0] = color.r;
+    colors[i * 3 + 1] = color.g;
+    colors[i * 3 + 2] = color.b;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geometry.computeBoundingSphere();
+  viewer.points.geometry.dispose();
+  viewer.points.geometry = geometry;
+  viewer.geometry = geometry;
+  viewer.flash = 1.0;
+  const sizeScale = count > 1800 ? 0.72 : count > 900 ? 0.86 : 1;
+  viewer.material.uniforms.uSize.value = viewer.pointScale * sizeScale;
+}
+
+/* ------------------------------------------------------------------- theory */
+function buildTheory() {
+  const wrap = $("#theory-body");
+  if (!wrap || !state.shapes) return;
+  const specs = state.shapes.specs || {};
+  const order = state.shapes.order || [];
+  wrap.innerHTML = `
+    <div class="hint-box" style="margin-bottom:9px">
+      Ground Truth kommt aus der parametrischen Form, nicht aus der endlichen Punktmenge.
+      ${esc(state.shapes.betti_hint || "")}
+    </div>
+    ${order.map((key) => {
+      const spec = specs[key];
+      if (!spec) return "";
+      return `<div class="theory-item"><strong>${esc(spec.label)}</strong><br><code>${esc(spec.formula)}</code></div>`;
+    }).join("")}
+  `;
+}
+
+/* --------------------------------------------------------------- websocket */
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  let ws;
+  try {
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+  } catch (err) {
+    setTimeout(connectWS, 1500);
+    return;
+  }
+  state.ws = ws;
+
+  ws.addEventListener("open", () => {
+    state.connected = true;
+    state.wsRetry = 0;
+    $("#backend-badge").classList.remove("offline");
+  });
+
+  ws.addEventListener("message", (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (_) { return; }
+    if (msg.type === "snapshot") {
+      applySnapshot(msg);
+      return;
+    }
+    if (msg.type === "init") {
+      if (msg.config) state.config = msg.config;
+      if (msg.shapes) state.shapes = msg.shapes;
+      state.backend = msg.backend || state.backend;
+      state.torchAvailable = !!msg.torch_available;
+      state.history = Array.isArray(msg.history) ? msg.history : [];
+      state.lastStep = state.history.length ? Number(state.history[state.history.length - 1][0]) : -1;
+      state.sampleId = -1;
+      state.logs = [];
+      hydrateForm();
+      setBackend(state.backend);
+      buildTheory();
+      applySnapshot(msg.snapshot, { initial: true });
+      renderSampleLog();
+      return;
+    }
+    if (msg.type === "pong") return;
+  });
+
+  ws.addEventListener("close", () => {
+    state.connected = false;
+    $("#backend-badge").classList.add("offline");
+    const delay = Math.min(6000, 900 + state.wsRetry * 650);
+    state.wsRetry += 1;
+    setTimeout(connectWS, delay);
+  });
+
+  ws.addEventListener("error", () => {
+    try { ws.close(); } catch (_) { /* ignore */ }
+  });
+}
+
+function setBackend(name) {
+  if (!name) return;
+  $("#backend-badge").textContent = name;
+  $("#backend-badge").title = name.includes("PyTorch")
+    ? "PyTorch CPU ist aktiv."
+    : "PyTorch nicht verfügbar – portables NumPy-Autograd-Backend aktiv.";
+  if (!name.includes("PyTorch")) {
+    $("#backend-badge").style.color = "var(--amber)";
+    $("#backend-badge").style.borderColor = "rgba(251,191,36,.25)";
+  }
+}
+
+/* -------------------------------------------------------------------- loop */
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (viewer) {
+    const dt = Math.min(0.05, (now - viewer.lastTime) / 1000);
+    viewer.lastTime = now;
+    viewer.flash = Math.max(0, viewer.flash - dt * 3.2);
+    viewer.material.uniforms.uFlash.value = viewer.flash;
+    viewer.controls.update();
+    viewer.halo.rotation.y += dt * 0.035;
+    viewer.halo.rotation.x = Math.sin(now * 0.00013) * 0.12;
+    viewer.ring.material.opacity = 0.18 + Math.sin(now * 0.0011) * 0.06;
+    viewer.renderer.render(viewer.scene, viewer.camera);
+  }
+  if (state.chartDirty) {
+    state.chartDirty = false;
+    drawChart();
+  }
+}
+
+/* -------------------------------------------------------------------- init */
+async function init() {
+  buildBettiCompare();
+  bindControls();
+  initViewer();
+  requestAnimationFrame(loop);
+  try {
+    const data = await api("/api/state");
+    state.config = data.config;
+    state.shapes = data.shapes;
+    state.backend = data.backend;
+    state.torchAvailable = !!data.torch_available;
+    hydrateForm();
+    setBackend(state.backend);
+    buildTheory();
+    state.history = Array.isArray(data.history) ? data.history : [];
+    state.lastStep = state.history.length ? Number(state.history[state.history.length - 1][0]) : -1;
+    applySnapshot(data.snapshot, { initial: true });
+    renderSampleLog();
+  } catch (err) {
+    toast(`Server nicht erreichbar: ${err.message}`, true, 6000);
+  }
+  connectWS();
+}
+
+init();

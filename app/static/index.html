@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>TOPO LAB · Neuronale Betti-Maschine</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three.module.js",
+        "three/addons/": "/static/vendor/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true">
+    <span class="orb orb-cyan"></span>
+    <span class="orb orb-pink"></span>
+    <span class="orb orb-lime"></span>
+    <span class="grain"></span>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none">
+          <ellipse cx="24" cy="24" rx="19" ry="9" stroke="currentColor" stroke-width="1.4" transform="rotate(-18 24 24)"/>
+          <ellipse cx="24" cy="24" rx="19" ry="9" stroke="currentColor" stroke-width="1.4" transform="rotate(42 24 24)"/>
+          <ellipse cx="24" cy="24" rx="9" ry="19" stroke="currentColor" stroke-width="1.4" transform="rotate(18 24 24)"/>
+          <circle cx="24" cy="24" r="2.4" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">TOPO<span>LAB</span></div>
+        <div class="brand-sub">neuronale betti-maschine</div>
+      </div>
+    </div>
+
+    <div class="top-status">
+      <div id="status-pill" class="status-pill idle">
+        <span class="status-dot"></span>
+        <span id="status-text">Bereit</span>
+      </div>
+      <div id="backend-badge" class="backend-badge">Backend …</div>
+      <div class="top-metric"><span>STEP</span><strong id="top-step">0</strong></div>
+      <div class="top-metric"><span>STEPS/S</span><strong id="top-sps">0</strong></div>
+    </div>
+
+    <div class="top-actions">
+      <button id="btn-reset" class="icon-btn" title="Training zurücksetzen" aria-label="Training zurücksetzen">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M4 4v6h6M20 20v-6h-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.5 15a7.5 7.5 0 0 0 12.2 2.2M18.5 9A7.5 7.5 0 0 0 6.3 6.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+      <button id="btn-start" class="btn btn-primary">
+        <span class="btn-ico" id="btn-start-ico">▶</span>
+        <span id="btn-start-label">Training starten</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel controls">
+      <div class="panel-head">
+        <div><div class="eyebrow">KONTROLLE</div><h2>Konfiguration</h2></div>
+        <div class="panel-hint">live editierbar</div>
+      </div>
+      <div class="control-scroll">
+
+        <details class="group" open>
+          <summary><span class="group-index">01</span><span>Daten &amp; Punkte</span><span class="chev">⌄</span></summary>
+          <div class="group-body">
+            <div class="field-row two">
+              <label class="field"><span>Punkte pro Wolke</span><input id="n-points" type="number" min="32" max="4096" step="32" /></label>
+              <label class="field"><span>Seed</span><input id="seed" type="number" min="0" step="1" /></label>
+            </div>
+
+            <label class="toggle-row">
+              <span><strong>Auto-Mix</strong><small>zufällige Typen, Anzahlen &amp; Größen</small></span>
+              <input id="auto-mix" type="checkbox" class="switch" />
+              <i></i>
+            </label>
+
+            <div class="comp-head"><span>Komposition</span><button id="btn-add-shape" class="mini-btn">+ Form</button></div>
+            <div id="composition-list" class="composition-list"></div>
+            <div class="hint-box">Disjunkte Instanzen ⇒ Betti-Zahlen addieren sich exakt. <span id="comp-summary"></span></div>
+            <button id="btn-preview" class="btn btn-ghost btn-wide">Neue Probe ziehen</button>
+          </div>
+        </details>
+
+        <details class="group" open>
+          <summary><span class="group-index">02</span><span>Netz-Architektur</span><span class="chev">⌄</span></summary>
+          <div class="group-body">
+            <div class="segmented" id="arch-mode">
+              <button type="button" data-value="range" class="active">Range</button>
+              <button type="button" data-value="manual">Manuell</button>
+            </div>
+            <div id="arch-range">
+              <div class="field-row two">
+                <label class="field"><span>Layer min</span><input id="layers-min" type="number" min="0" max="6" /></label>
+                <label class="field"><span>Layer max</span><input id="layers-max" type="number" min="0" max="6" /></label>
+              </div>
+              <div class="field-row two">
+                <label class="field"><span>Breite min</span><input id="width-min" type="number" min="8" max="2048" step="8" /></label>
+                <label class="field"><span>Breite max</span><input id="width-max" type="number" min="8" max="2048" step="8" /></label>
+              </div>
+            </div>
+            <div id="arch-manual" class="hidden">
+              <label class="field"><span>Hidden widths (Komma-getrennt)</span><input id="manual-widths" type="text" placeholder="256, 128, 64" /></label>
+            </div>
+            <label class="field"><span>Aktivierung</span>
+              <select id="activation">
+                <option value="relu">ReLU</option>
+                <option value="leaky_relu">Leaky ReLU</option>
+                <option value="tanh">Tanh</option>
+                <option value="gelu">GELU</option>
+                <option value="silu">SiLU / Swish</option>
+                <option value="sigmoid">Sigmoid</option>
+                <option value="sin">Sin</option>
+              </select>
+            </label>
+            <div class="arch-strip" id="arch-strip"><span class="empty-small">Architektur wird beim Start gezogen</span></div>
+            <div class="micro">Input <b id="in-dim">768</b> → Output <b>3</b> · <span id="param-count">–</span> Parameter</div>
+          </div>
+        </details>
+
+        <details class="group" open>
+          <summary><span class="group-index">03</span><span>Augmentierung</span><span class="chev">⌄</span></summary>
+          <div class="group-body">
+            <div class="slider-row">
+              <div class="slider-head"><span>Rotation</span><b id="rot-val">100%</b></div>
+              <input id="rot-jitter" type="range" min="0" max="1" step="0.01" />
+              <small>globale &amp; lokale Zufallsdrehung</small>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Skalierung</span><b id="scale-val">15%</b></div>
+              <input id="scale-jitter" type="range" min="0" max="1" step="0.01" />
+              <small>Größenjitter pro Instanz</small>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Verzerrung</span><b id="deform-val">0%</b></div>
+              <input id="deform" type="range" min="0" max="1" step="0.01" />
+              <small>glatter Diffeomorphismus, Topologie bleibt</small>
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Rauschen</span><b id="noise-val">0%</b></div>
+              <input id="noise" type="range" min="0" max="0.3" step="0.005" />
+              <small>Gauß-Rauschen nach der Normalisierung</small>
+            </div>
+            <div class="hint-box">Verzerrung nutzt ein Lipschitz-beschränktes Vektorfeld (&lt; 1): lokal organisch, global topologie-erhaltend.</div>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary><span class="group-index">04</span><span>Training</span><span class="chev">⌄</span></summary>
+          <div class="group-body">
+            <div class="field-row two">
+              <label class="field"><span>Optimizer</span>
+                <select id="optimizer"><option value="adam">Adam</option><option value="adamw">AdamW</option><option value="sgd">SGD</option></select>
+              </label>
+              <label class="field"><span>Loss</span>
+                <select id="loss"><option value="mse">MSE</option><option value="huber">Huber</option></select>
+              </label>
+            </div>
+            <div class="field-row two">
+              <label class="field"><span>Learning Rate</span><input id="lr" type="number" min="0.000001" max="1" step="0.0001" /></label>
+              <label class="field"><span>Batch Size</span><input id="batch-size" type="number" min="1" max="512" step="1" /></label>
+            </div>
+            <div class="field-row two">
+              <label class="field"><span>Val. alle N Steps</span><input id="val-every" type="number" min="1" max="2000" step="1" /></label>
+              <label class="field"><span>Val. Größe</span><input id="val-size" type="number" min="16" max="2048" step="16" /></label>
+            </div>
+            <div class="field-row two">
+              <label class="field"><span>Steps/s Limit</span><input id="steps-per-sec" type="number" min="0" max="2000" step="1" /></label>
+              <label class="field"><span>Weight Decay</span><input id="weight-decay" type="number" min="0" max="0.1" step="0.0001" /></label>
+            </div>
+            <label class="field"><span>Gradient Clip</span><input id="grad-clip" type="number" min="0" max="100" step="0.1" /></label>
+            <div class="hint-box">Änderungen an Punkten, Architektur oder Aktivierung erfordern einen Neustart; alles andere greift live.</div>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary><span class="group-index">05</span><span>Theorie &amp; Formeln</span><span class="chev">⌄</span></summary>
+          <div class="group-body" id="theory-body"></div>
+        </details>
+
+      </div>
+    </aside>
+
+    <section class="panel stage">
+      <div class="stage-head">
+        <div><div class="eyebrow">LIVE-PUNKTWOLKE</div><h2 id="sample-title">Aktuelle Probe</h2></div>
+        <div class="stage-tools">
+          <label class="tool"><input id="view-rotate" type="checkbox" checked /><span>Auto-Rotate</span></label>
+          <label class="tool"><input id="view-grid" type="checkbox" checked /><span>Grid</span></label>
+          <label class="tool tool-slider"><span>Punkte</span><input id="view-glow" type="range" min="0.6" max="2.6" step="0.1" value="1.25" /></label>
+        </div>
+      </div>
+      <div class="viewport-wrap">
+        <div id="viewport" class="viewport"></div>
+        <div class="viewport-vignette"></div>
+
+        <div class="viewport-overlay top-left">
+          <div class="overlay-label">KOMPOSITION</div>
+          <div id="composition-chips" class="chips"></div>
+        </div>
+
+        <div class="viewport-overlay top-right">
+          <div class="betti-mini">
+            <div class="betti-mini-row"><span>b₀</span><b id="mini-b0">–</b><i id="mini-p0">–</i></div>
+            <div class="betti-mini-row"><span>b₁</span><b id="mini-b1">–</b><i id="mini-p1">–</i></div>
+            <div class="betti-mini-row"><span>b₂</span><b id="mini-b2">–</b><i id="mini-p2">–</i></div>
+          </div>
+        </div>
+
+        <div class="viewport-overlay bottom-left">
+          <div class="legend"><span>THEORIE</span><b id="theory-betti">–</b></div>
+          <div class="legend net"><span>NETZ</span><b id="pred-betti">–</b></div>
+        </div>
+
+        <div class="viewport-overlay bottom-right">
+          <div class="viewer-caption" id="viewer-caption">–</div>
+        </div>
+      </div>
+      <div class="stage-foot">
+        <div class="foot-chip"><span>Status</span><b id="foot-status">Bereit</b></div>
+        <div class="foot-chip"><span>Architektur</span><b id="foot-arch">–</b></div>
+        <div class="foot-chip"><span>Probe</span><b id="foot-sample">–</b></div>
+        <div class="foot-chip warn hidden" id="restart-chip">Änderung erfordert Neustart</div>
+      </div>
+    </section>
+
+    <aside class="panel analytics">
+      <div class="panel-head">
+        <div><div class="eyebrow">TELEMETRIE</div><h2>Live-Analyse</h2></div>
+        <div class="panel-hint" id="run-state">idle</div>
+      </div>
+      <div class="analytics-scroll">
+
+        <div class="metric-grid">
+          <div class="metric"><span>Train Loss</span><strong id="m-train">–</strong><small id="m-train-sub">MSE</small></div>
+          <div class="metric"><span>Val Loss</span><strong id="m-val">–</strong><small id="m-val-sub">alle 25</small></div>
+          <div class="metric"><span>MAE</span><strong id="m-mae">–</strong><small>Betti-Abweichung</small></div>
+          <div class="metric"><span>Exact Match</span><strong id="m-exact">–</strong><small>gerundet korrekt</small></div>
+          <div class="metric"><span>Steps/s</span><strong id="m-sps">–</strong><small>online</small></div>
+          <div class="metric"><span>Parameter</span><strong id="m-params">–</strong><small>Gewichte</small></div>
+        </div>
+
+        <section class="card chart-card">
+          <div class="card-head">
+            <div><span class="eyebrow">LERNKURVE</span><h3>Loss</h3></div>
+            <div class="chart-tools">
+              <button id="chart-log" class="mini-toggle" type="button">log</button>
+              <button id="chart-smooth" class="mini-toggle active" type="button">glatt</button>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="loss-chart"></canvas>
+            <div id="chart-empty" class="chart-empty">Training starten, um die Kurve zu sehen</div>
+          </div>
+          <div class="chart-legend">
+            <span class="lg train"><i></i>Train</span>
+            <span class="lg val"><i></i>Validation</span>
+            <span class="lg best" id="best-val">best –</span>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div><span class="eyebrow">BETTI-VERGLEICH</span><h3>Ziel vs. Netz</h3></div>
+            <div class="chip-soft" id="pred-error">–</div>
+          </div>
+          <div class="betti-compare" id="betti-compare"></div>
+        </section>
+
+        <section class="card arch-card">
+          <div class="card-head">
+            <div><span class="eyebrow">ARCHITEKTUR</span><h3>Dense Stack</h3></div>
+            <div class="chip-soft" id="arch-act">–</div>
+          </div>
+          <div id="arch-visual" class="arch-visual"><span class="empty-small">–</span></div>
+          <div class="arch-foot"><span id="arch-backend">–</span><span id="arch-params">–</span></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div><span class="eyebrow">LETZTE PROBEN</span><h3>Betti-Log</h3></div>
+            <div class="chip-soft">gerundet</div>
+          </div>
+          <div id="sample-log" class="sample-log"><div class="empty-small">Noch keine Proben</div></div>
+        </section>
+
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

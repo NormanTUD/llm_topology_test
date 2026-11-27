@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Topo Lab bootstrap & server entrypoint.
+
+Usage:
+    python3 run.py                 # bootstrap env via uv, then serve
+    python3 run.py --port 8123
+    python3 run.py --host 0.0.0.0
+    python3 run.py --no-browser
+    python3 run.py --check         # verify environment and exit
+
+The first invocation creates .venv through uv, installs the app, tries to
+install a CPU PyTorch wheel and then silently re-executes itself inside the
+managed environment. No user interaction is required.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VENV = ROOT / ".venv"
+LOG = ROOT / ".bootstrap.log"
+MARK = "TOPOLAB_BOOTSTRAPPED"
+TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
+
+
+def _log(msg: str) -> None:
+    print(f"\033[36m▸\033[0m {msg}", flush=True)
+
+
+def _append_log(data: str) -> None:
+    try:
+        if LOG.exists() and LOG.stat().st_size > 2_000_000:
+            LOG.write_text("", encoding="utf-8")
+        with LOG.open("a", encoding="utf-8") as fh:
+            fh.write(data)
+    except OSError:
+        pass
+
+
+def _run(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    quiet: bool = True,
+    show_log: bool = True,
+) -> None:
+    _append_log("\n$ " + " ".join(map(str, cmd)) + "\n")
+    if quiet:
+        with LOG.open("a", encoding="utf-8") as fh:
+            proc = subprocess.run(cmd, cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT)
+    else:
+        proc = subprocess.run(cmd, cwd=ROOT, env=env)
+    if proc.returncode != 0:
+        if show_log:
+            tail = ""
+            try:
+                tail = LOG.read_text(encoding="utf-8", errors="replace")[-5000:]
+            except OSError:
+                pass
+            print("\n[topo-lab] Setup fehlgeschlagen. Log-Auszug:\n" + tail, file=sys.stderr)
+        raise SystemExit(proc.returncode)
+
+
+def _venv_python() -> Path | None:
+    candidates = [VENV / "bin" / "python", VENV / "Scripts" / "python.exe"]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _ensure_uv() -> str:
+    found = shutil.which("uv")
+    if found:
+        return found
+    for candidate in (ROOT / ".uv" / "uv", ROOT / ".uv" / "bin" / "uv"):
+        if candidate.exists():
+            return str(candidate)
+    _log("uv fehlt - installiere es lokal ...")
+    env = os.environ.copy()
+    env["UV_INSTALL_DIR"] = str(ROOT / ".uv")
+    env["UV_NO_MODIFY_PATH"] = "1"
+    _run(["sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"], env=env)
+    for candidate in (ROOT / ".uv" / "uv", ROOT / ".uv" / "bin" / "uv"):
+        if candidate.exists():
+            return str(candidate)
+    raise SystemExit("[topo-lab] uv konnte nicht installiert werden.")
+
+
+def _has_module(python: Path, module: str) -> bool:
+    return subprocess.run(
+        [str(python), "-c", f"import {module}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
+def _is_musl() -> bool:
+    return bool(glob.glob("/lib/ld-musl-*.so.1") or glob.glob("/lib64/ld-musl-*.so.1"))
+
+
+def _bootstrap() -> None:
+    uv = _ensure_uv()
+    python = _venv_python()
+    if python is None:
+        _log("Erstelle Python-Umgebung (3.12) ...")
+        _run([uv, "venv", "--python", "3.12", str(VENV)])
+        python = _venv_python()
+    if python is None:
+        raise SystemExit("[topo-lab] venv konnte nicht erstellt werden.")
+
+    _log("Synchronisiere Abhängigkeiten ...")
+    _run([uv, "pip", "install", "--python", str(python), "-e", str(ROOT)])
+
+    torch_marker = VENV / ".musl_no_torch"
+    if _is_musl():
+        if not _has_module(python, "torch"):
+            if not torch_marker.exists():
+                _log("musl erkannt - keine PyTorch-Wheels; starte mit NumPy-Backend.")
+                torch_marker.write_text("musl\n", encoding="utf-8")
+        else:
+            torch_marker.unlink(missing_ok=True)
+    elif not _has_module(python, "torch"):
+        _log("Installiere PyTorch CPU (einmalig) ...")
+        try:
+            _run(
+                [
+                    uv,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(python),
+                    "torch>=2.5",
+                    "--index-url",
+                    TORCH_INDEX,
+                    "--extra-index-url",
+                    "https://pypi.org/simple",
+                    "--index-strategy",
+                    "unsafe-best-match",
+                ],
+                show_log=False,
+            )
+        except SystemExit:
+            _log("PyTorch nicht verfügbar - starte mit NumPy-Backend.")
+
+    env = os.environ.copy()
+    env[MARK] = "1"
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    _log("Starte Topo Lab ...")
+    os.execve(str(python), [str(python), str(ROOT / "run.py"), *sys.argv[1:]], env)
+
+
+def _free_port(start: int, host: str) -> int:
+    for port in range(start, start + 80):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((host if host not in ("0.0.0.0", "::") else "127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    return start
+
+
+def _banner(url: str, backend: str) -> None:
+    line = "─" * 58
+    print(f"\n\033[38;5;51m╭{line}╮\033[0m")
+    print("\033[38;5;51m│\033[0m  \033[1mTOPO LAB\033[0m  ·  neuronale Betti-Maschine          \033[38;5;51m│\033[0m")
+    print(f"\033[38;5;51m│\033[0m  {url:<54}\033[38;5;51m│\033[0m")
+    print(f"\033[38;5;51m│\033[0m  Backend: {backend:<45}\033[38;5;51m│\033[0m")
+    print(f"\033[38;5;51m╰{line}╯\033[0m")
+    print("  Strg+C beendet den Server.\n", flush=True)
+
+
+def _serve(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    from app.main import app
+    from app.nn import BACKEND_NAME
+
+    port = args.port or _free_port(8000, args.host)
+    browser_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    url = f"http://{browser_host}:{port}"
+    _banner(url, BACKEND_NAME)
+    if not args.no_browser and not os.environ.get("TOPOLAB_NO_BROWSER"):
+        threading.Timer(1.1, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=args.host, port=port, log_level="warning", access_log=False)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Topo Lab")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+
+    if os.environ.get(MARK) != "1":
+        _bootstrap()
+        return
+
+    if args.check:
+        import numpy
+        from app.nn import BACKEND_NAME
+
+        print(f"python={sys.executable}")
+        print(f"numpy={numpy.__version__}")
+        print(f"backend={BACKEND_NAME}")
+        return
+
+    _serve(args)
+
+
+if __name__ == "__main__":
+    main()
