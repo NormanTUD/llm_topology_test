@@ -28,7 +28,13 @@ import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VENV = ROOT / ".venv"
+REPO_ENV = ROOT / ".venv"
+try:
+    _CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+except Exception:
+    _CACHE_HOME = ROOT
+CACHE_ENV = _CACHE_HOME / "topolab" / "venv-3.12"
+VENV: Path = CACHE_ENV
 LOG = ROOT / ".bootstrap.log"
 REQUIREMENTS = ROOT / "requirements.txt"
 MARK = "TOPOLAB_BOOTSTRAPPED"
@@ -78,12 +84,40 @@ def _run(
         raise SystemExit(proc.returncode)
 
 
-def _venv_python() -> Path | None:
-    candidates = [VENV / "bin" / "python", VENV / "Scripts" / "python.exe"]
+def _venv_python_for(env_dir: Path) -> Path | None:
+    candidates = [env_dir / "bin" / "python", env_dir / "Scripts" / "python.exe"]
     for candidate in candidates:
         if candidate.exists():
             return candidate
     return None
+
+
+def _venv_python() -> Path | None:
+    return _venv_python_for(VENV)
+
+
+def _resolve_env() -> Path:
+    override = os.environ.get("TOPOLAB_VENV")
+    if override:
+        return Path(override).expanduser().resolve()
+
+    valid: list[tuple[Path, Path, bool]] = []
+    for env_dir in (CACHE_ENV, REPO_ENV):
+        python = _venv_python_for(env_dir)
+        if python is not None and _venv_python_ok(python):
+            valid.append((env_dir, python, _has_module(python, "torch")))
+
+    # Prefer the persistent cache environment if it already has PyTorch.
+    for env_dir, _python, has_torch in valid:
+        if env_dir == CACHE_ENV and has_torch:
+            return env_dir
+    # Otherwise reuse any working environment that already has PyTorch (this
+    # avoids reinstalling while an existing .venv is still healthy).
+    for env_dir, _python, has_torch in valid:
+        if has_torch:
+            return env_dir
+    # Otherwise use the cache if healthy, then a working repository .venv.
+    return valid[0][0] if valid else CACHE_ENV
 
 
 def _ensure_uv() -> str:
@@ -106,22 +140,32 @@ def _ensure_uv() -> str:
 
 def _has_module(python: Path, module: str) -> bool:
     return subprocess.run(
-        [str(python), "-c", f"import {module}"],
+        [str(python), "-I", "-c", f"import {module}"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ).returncode == 0
 
 
 def _venv_python_ok(python: Path) -> bool:
+    code = (
+        "import sys; "
+        "raise SystemExit(0 if (3, 11) <= sys.version_info[:2] <= (3, 13) else 1)"
+    )
     try:
         proc = subprocess.run(
-            [str(python), "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            [str(python), "-I", "-c", code],
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=30,
         )
-        return proc.returncode == 0 and proc.stdout.strip() in ("3.11", "3.12", "3.13")
-    except Exception:
+        if proc.returncode != 0:
+            _append_log(
+                f"venv check failed: rc={proc.returncode} "
+                f"stdout={proc.stdout!r} stderr={proc.stderr!r}\n"
+            )
+        return proc.returncode == 0
+    except Exception as exc:
+        _append_log(f"venv check exception: {exc!r}\n")
         return False
 
 
@@ -141,10 +185,10 @@ def _bootstrap() -> None:
         python = None
     if python is None:
         if VENV.exists():
-            _log("Entferne unvollständige Python-Umgebung ...")
+            _log(f"Ersetze unbrauchbare uv-Umgebung: {VENV}")
             _run([uv, "venv", "--clear", "--no-project", "--no-config", "--python", "3.12", str(VENV)])
         else:
-            _log("Erstelle Python-Umgebung (3.12) ...")
+            _log(f"Erstelle persistente uv-Umgebung: {VENV}")
             _run([uv, "venv", "--no-project", "--no-config", "--python", "3.12", str(VENV)])
         python = _venv_python()
     if python is None:
@@ -169,7 +213,10 @@ def _bootstrap() -> None:
     else:
         _run([uv, "pip", "install", "--no-config", "--python", str(python), "-e", str(ROOT)])
 
+    if VENV != REPO_ENV:
+        _append_log(f"selected env: {VENV}\n")
     torch_marker = VENV / ".musl_no_torch"
+    torch_broken = VENV / ".torch_import_failed"
     if _is_musl():
         if not torch_marker.exists():
             if not _has_module(python, "torch"):
@@ -177,8 +224,15 @@ def _bootstrap() -> None:
                 torch_marker.write_text("musl\n", encoding="utf-8")
             else:
                 torch_marker.unlink(missing_ok=True)
-    elif not _has_module(python, "torch"):
-        _log("Installiere PyTorch CPU (einmalig) ...")
+    elif _has_module(python, "torch"):
+        torch_broken.unlink(missing_ok=True)
+    elif torch_broken.exists():
+        _log(
+            "PyTorch-Import schlägt weiterhin fehl - NumPy-Backend. "
+            "Für einen neuen Versuch .venv/.torch_import_failed löschen."
+        )
+    else:
+        _log("Installiere PyTorch CPU (einmalig, uv-cache) ...")
         try:
             _run(
                 [
@@ -200,6 +254,12 @@ def _bootstrap() -> None:
             )
         except SystemExit:
             _log("PyTorch nicht verfügbar - starte mit NumPy-Backend.")
+        if not _has_module(python, "torch"):
+            torch_broken.write_text("import failed\n", encoding="utf-8")
+            _log(
+                "PyTorch installiert, aber Import fehlgeschlagen - NumPy-Backend. "
+                "Für einen neuen Versuch .venv/.torch_import_failed löschen."
+            )
 
     env = os.environ.copy()
     env[MARK] = "1"
@@ -287,6 +347,8 @@ def _serve(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    global VENV
+    VENV = _resolve_env()
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     os.environ.setdefault("OMP_NUM_THREADS", "2")
     os.environ.setdefault("MKL_NUM_THREADS", "2")

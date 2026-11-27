@@ -16,10 +16,11 @@ ENV PATH="/root/.local/bin:${PATH}"
 
 COPY . /workspace
 
-# Pre-warm the same .venv that run.py would create, including CPU PyTorch.
-RUN uv venv --python 3.12 .venv \
-    && uv pip install --python .venv/bin/python -r requirements.txt \
-    && uv pip install --python .venv/bin/python "torch>=2.5" \
+# Pre-warm the persistent uv environment used by run.py, including CPU PyTorch.
+ENV TOPOLAB_VENV=/opt/topolab-venv
+RUN uv venv --python 3.12 /opt/topolab-venv \
+    && uv pip install --python /opt/topolab-venv/bin/python -r requirements.txt \
+    && uv pip install --python /opt/topolab-venv/bin/python "torch>=2.5" \
          --index-url https://download.pytorch.org/whl/cpu \
          --extra-index-url https://pypi.org/simple \
          --index-strategy unsafe-best-match

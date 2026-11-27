@@ -86,10 +86,12 @@
         <details class="group" open>
           <summary><span class="group-index">01</span><span>Daten &amp; Punkte</span><span class="chev">⌄</span></summary>
           <div class="group-body">
-            <div class="field-row two">
-              <label class="field"><span>Punkte pro Wolke</span><input id="n-points" type="number" min="32" max="4096" step="32" /></label>
+            <div class="field-row three">
+              <label class="field"><span>Punkte</span><input id="n-points" type="number" min="32" max="4096" step="32" /></label>
+              <label class="field"><span>Beispiele</span><input id="dataset-size" type="number" min="1" max="512" step="1" /></label>
               <label class="field"><span>Seed</span><input id="seed" type="number" min="0" step="1" /></label>
             </div>
+            <div class="micro" style="margin-top:-3px;margin-bottom:9px">Training nutzt genau diese Beispiele als festen Datensatz – sichtbar unten in der Galerie.</div>
 
             <label class="toggle-row">
               <span><strong>Auto-Mix</strong><small>zufällig aus den Zeilen ziehen</small></span>
@@ -331,17 +333,32 @@
 
     <section class="panel batch-panel">
       <div class="panel-head">
-        <div><div class="eyebrow">BATCH-ANSICHT</div><h2>Alle Beispiele</h2></div>
+        <div><div class="eyebrow">DATENSATZ &amp; BATCH</div><h2>Alle Beispiele</h2></div>
         <div class="batch-tools">
-          <span class="chip-soft" id="batch-info">Batch 32 · 0 gezeigt</span>
+          <span class="chip-soft" id="batch-info">Datensatz 50 · Batch 0/32 · Epoche 0</span>
           <label class="batch-quick">Batch <input id="batch-size-quick" type="number" min="1" max="512" step="1" /></label>
-          <button id="btn-batch-live" class="mini-toggle active" type="button">Live-Fokus</button>
+          <button id="btn-batch-live" class="mini-toggle active" type="button">Live-Batch</button>
         </div>
       </div>
-      <div class="batch-hint" id="batch-hint">Während des Trainings erscheinen hier alle Beispiele der aktuellen Batch. Klicke eine Karte für den Fokus im Hauptviewer.</div>
-      <div id="batch-grid" class="batch-grid"><div class="empty-small">Training starten, um Beispiele zu sehen.</div></div>
+      <div class="batch-hint" id="batch-hint">Alle Beispiele des Datensatzes. Die aktive Trainings-Batch ist markiert; Klick auf eine Karte pinnt den Fokus im Hauptviewer.</div>
+      <div id="batch-grid" class="batch-grid"><div class="empty-small">Training starten, um den Datensatz zu erzeugen.</div></div>
     </section>
   </main>
+
+  <div id="startup-overlay" class="startup-overlay" aria-live="polite">
+    <div class="startup-card">
+      <div class="spinner"></div>
+      <div class="startup-title">Training wird vorbereitet</div>
+      <div id="startup-stage" class="startup-stage">Modell wird geprüft …</div>
+      <div class="startup-steps">
+        <span data-step="model">Modell</span>
+        <span data-step="dataset">Datensatz</span>
+        <span data-step="val">Validierung</span>
+        <span data-step="train">Training</span>
+      </div>
+      <div class="startup-sub">Datensatz, Validierung und Netz werden initialisiert. Der Fortschritt erscheint live.</div>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status"></div>
   <script type="module" src="/static/app.js"></script>

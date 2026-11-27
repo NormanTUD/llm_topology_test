@@ -58,7 +58,18 @@ class TrainingSession:
             self.config.data, np.random.default_rng(self.config.data.seed + 17), augment=True
         )
         self._sample_pred: np.ndarray | None = None
-        self._batch: list[tuple[dict[str, Any], np.ndarray | None]] = [(self._sample, None)]
+        self._starting = False
+        self._stage_key: str | None = None
+        self._stage: str | None = None
+        self._dataset_samples: list[dict[str, Any]] = []
+        self._dataset_x: np.ndarray | None = None
+        self._dataset_y: np.ndarray | None = None
+        self._dataset_pred: np.ndarray | None = None
+        self._dataset_active: list[int] = []
+        self._dataset_rev = -1
+        self._perm: np.ndarray | None = None
+        self._cursor = 0
+        self._epoch = 0
 
     # ------------------------------------------------------------------ setup
     def set_emit(self, callback: Callable[[dict[str, Any]], None]) -> None:
@@ -78,26 +89,66 @@ class TrainingSession:
         with self._lock:
             if self.running:
                 return self._payload("delta")
+            self.error = None
+            self._startup("model", "Modell wird vorbereitet …")
             rebuilt = False
             if self.model is None or self.needs_restart:
+                self._startup("model", "Modell wird gebaut …")
                 try:
                     self._build_model_locked()
                     rebuilt = True
                 except Exception as exc:  # pragma: no cover - defensive
                     self.error = f"Modell konnte nicht gebaut werden: {exc}"
                     self.running = False
+                    self._finish_startup()
                     self._wake.set()
                     return self._payload("delta")
-            if rebuilt:
-                self._sample = generate_sample(
-                    self.config.data, self._rng, augment=True
-                )
-                self._sample_pred = None
+            cfg = self.config
+            size = int(cfg.data.dataset_size)
+            if (
+                not self._dataset_samples
+                or self._dataset_rev != self._data_rev
+                or len(self._dataset_samples) != size
+            ):
+                self._startup("dataset", f"Generiere {size} Beispiele für den Datensatz …")
+                try:
+                    self._ensure_dataset_locked(cfg)
+                except Exception as exc:  # pragma: no cover - defensive
+                    self.error = f"Datensatz konnte nicht erzeugt werden: {exc}"
+                    self.running = False
+                    self._finish_startup()
+                    return self._payload("delta")
+            else:
+                self._refresh_dataset_predictions_locked()
+
+            self._startup(
+                "val",
+                f"Erzeuge Validierungsset ({cfg.train.val_size} Beispiele) …",
+            )
+            try:
+                self._ensure_val(cfg)
+            except Exception:
+                pass
+
+            self._startup("train", "Training startet …")
+            if self._dataset_samples:
+                self._sample = self._dataset_samples[0]
+                if (
+                    self._dataset_pred is not None
+                    and len(self._dataset_pred) > 0
+                ):
+                    self._sample_pred = self._dataset_pred[0].copy()
+                else:
+                    self._sample_pred = None
                 self._sample_id += 1
-                self._batch = [(self._sample, None)]
+            self._perm = None
+            self._cursor = 0
+            self._epoch = 0
             self.running = True
-            self.error = None
             self._last_emit = 0.0
+            if rebuilt:
+                self._reset_flag = True
+            self._finish_startup()
         self._ensure_thread()
         self._wake.set()
         payload = self._payload("delta")
@@ -115,6 +166,7 @@ class TrainingSession:
 
     def reset(self) -> dict[str, Any]:
         with self._lock:
+            self._startup("model", "Modell wird gebaut …")
             self.running = False
             self.model = None
             self.arch = None
@@ -129,22 +181,42 @@ class TrainingSession:
             self.sps = 0.0
             self.history.clear()
             self._last_sent_step = -1
-            self._reset_flag = True
             self._val_x = None
             self._val_y = None
             self._val_dirty = True
             self._rng = np.random.default_rng(self.config.data.seed)
+            self._clear_dataset_locked()
             try:
                 self._build_model_locked()
             except Exception as exc:  # pragma: no cover - defensive
                 self.error = f"Modell konnte nicht gebaut werden: {exc}"
                 self.model = None
-            self._sample = generate_sample(
-                self.config.data, np.random.default_rng(self.config.data.seed + 101), augment=True
-            )
-            self._sample_pred = None
+            if self.model is not None:
+                size = int(self.config.data.dataset_size)
+                self._startup("dataset", f"Generiere {size} Beispiele für den Datensatz …")
+                try:
+                    self._ensure_dataset_locked(self.config)
+                except Exception as exc:  # pragma: no cover - defensive
+                    self.error = f"Datensatz konnte nicht erzeugt werden: {exc}"
+            if self._dataset_samples:
+                self._sample = self._dataset_samples[0]
+                if (
+                    self._dataset_pred is not None
+                    and len(self._dataset_pred) > 0
+                ):
+                    self._sample_pred = self._dataset_pred[0].copy()
+                else:
+                    self._sample_pred = None
+            else:
+                self._sample = generate_sample(
+                    self.config.data,
+                    np.random.default_rng(self.config.data.seed + 101),
+                    augment=True,
+                )
+                self._sample_pred = None
             self._sample_id += 1
-            self._batch = [(self._sample, None)]
+            self._reset_flag = True
+            self._finish_startup()
         payload = self._payload("delta")
         self._emit(payload)
         return payload
@@ -167,7 +239,6 @@ class TrainingSession:
             self._sample = sample
             self._sample_pred = pred
             self._sample_id += 1
-            self._batch = [(sample, pred)]
         payload = self._payload("delta")
         self._emit(payload)
         return payload
@@ -183,6 +254,8 @@ class TrainingSession:
             )
             self.config = cfg
             self._config_rev += 1
+            if data_changed or arch_changed:
+                self._clear_dataset_locked()
             if data_changed or val_config_changed:
                 self._data_rev += 1
                 self._val_dirty = True
@@ -241,7 +314,7 @@ class TrainingSession:
         self.needs_restart = False
         self._sample_pred = None
         self._sample_id += 1
-        self._batch = []
+        self._clear_dataset_locked()
 
     def _refresh_preview(self) -> None:
         with self._lock:
@@ -262,20 +335,83 @@ class TrainingSession:
             self._sample = sample
             self._sample_pred = pred
             self._sample_id += 1
-            self._batch = [(sample, pred)]
 
-    def _generate_batch(
-        self, cfg: AppConfig, batch_size: int
-    ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
-        x = np.empty((batch_size, cfg.input_dim), dtype=np.float32)
-        y = np.empty((batch_size, cfg.output_dim), dtype=np.float32)
+    # ------------------------------------------------------------- dataset
+    def _clear_dataset_locked(self) -> None:
+        self._dataset_samples = []
+        self._dataset_x = None
+        self._dataset_y = None
+        self._dataset_pred = None
+        self._dataset_active = []
+        self._dataset_rev = -1
+        self._perm = None
+        self._cursor = 0
+        self._epoch = 0
+
+    def _refresh_dataset_predictions_locked(self) -> None:
+        if self._dataset_x is None or self.model is None or self.needs_restart:
+            self._dataset_pred = None
+            return
+        display = min(len(self._dataset_samples), 64)
+        if display <= 0:
+            self._dataset_pred = None
+            return
+        try:
+            self._dataset_pred = self.model.predict(self._dataset_x[:display])
+        except Exception:
+            self._dataset_pred = None
+
+    def _ensure_dataset_locked(self, cfg: AppConfig) -> None:
+        size = int(cfg.data.dataset_size)
+        if (
+            self._dataset_samples
+            and self._dataset_rev == self._data_rev
+            and len(self._dataset_samples) == size
+        ):
+            return
+        rng = np.random.default_rng((cfg.data.seed + 24680) & 0x7FFFFFFF)
         samples: list[dict[str, Any]] = []
-        for idx in range(batch_size):
-            sample = generate_sample(cfg.data, self._rng, augment=True)
+        x = np.empty((size, cfg.input_dim), dtype=np.float32)
+        y = np.empty((size, cfg.output_dim), dtype=np.float32)
+        for idx in range(size):
+            sample = generate_sample(cfg.data, rng, augment=True)
+            samples.append(sample)
             x[idx] = sample["points"].reshape(-1)
             y[idx] = sample["betti"]
-            samples.append(sample)
-        return x, y, samples
+        self._dataset_samples = samples
+        self._dataset_x = x
+        self._dataset_y = y
+        self._dataset_rev = self._data_rev
+        self._dataset_active = []
+        self._perm = None
+        self._cursor = 0
+        self._epoch = 0
+        self._refresh_dataset_predictions_locked()
+
+    def _next_batch_indices_locked(self, batch_size: int) -> list[int]:
+        total = len(self._dataset_samples)
+        if total <= 0:
+            return []
+        size = max(1, min(int(batch_size), total))
+        if self._perm is None or self._cursor >= total:
+            self._perm = self._rng.permutation(total)
+            self._cursor = 0
+            self._epoch += 1
+        indices = self._perm[self._cursor : self._cursor + size].astype(int).tolist()
+        self._cursor += len(indices)
+        return indices
+
+    # --------------------------------------------------------------- startup
+    def _startup(self, key: str, text: str) -> None:
+        self._starting = True
+        self._stage_key = key
+        self._stage = text
+        self._emit(self._payload("none"))
+
+    def _finish_startup(self) -> None:
+        self._starting = False
+        self._stage_key = None
+        self._stage = None
 
     def _ensure_val(self, cfg: AppConfig) -> tuple[np.ndarray, np.ndarray]:
         with self._lock:
@@ -335,8 +471,21 @@ class TrainingSession:
             cfg = self.config
             n_points = cfg.data.n_points
             batch_size = cfg.train.batch_size
+            size = int(cfg.data.dataset_size)
+            if (
+                not self._dataset_samples
+                or self._dataset_rev != self._data_rev
+                or len(self._dataset_samples) != size
+            ):
+                self._ensure_dataset_locked(cfg)
+            indices = self._next_batch_indices_locked(batch_size)
+            if not indices:
+                return
+            x = self._dataset_x[indices].copy()
+            y = self._dataset_y[indices].copy()
+            samples = [self._dataset_samples[idx] for idx in indices]
+            self._dataset_active = indices
         val_x, val_y = self._ensure_val(cfg)
-        x, y, samples = self._generate_batch(cfg, batch_size)
 
         with self._lock:
             if (
@@ -344,6 +493,7 @@ class TrainingSession:
                 or self.model is None
                 or self.needs_restart
                 or self.config.data.n_points != n_points
+                or self._dataset_rev != self._data_rev
             ):
                 return
             loss = self.model.train_batch(x, y, cfg.train.loss, cfg.train.grad_clip)
@@ -362,9 +512,8 @@ class TrainingSession:
             rounded = np.maximum(np.floor(pred + 0.5), 0.0)
             self.exact = float(np.mean(np.all(rounded == y, axis=1)))
             self._sample_pred = pred[0].copy()
-            self._batch = [
-                (sample, pred[idx].copy()) for idx, sample in enumerate(samples)
-            ]
+            self._dataset_active = indices
+            self._refresh_dataset_predictions_locked()
 
             val_entry = None
             if self.step % cfg.train.val_every == 0:
@@ -435,18 +584,23 @@ class TrainingSession:
             "instances": int(sample["instances"]),
         }
 
-    def _public_batch(self) -> list[dict[str, Any]]:
-        if not self._batch:
+    def _public_dataset(self) -> list[dict[str, Any]]:
+        if not self._dataset_samples:
             return []
-        items = self._batch[:64]
+        items = self._dataset_samples[:64]
         per_points = max(40, min(128, 16000 // max(1, len(items))))
+        active = set(self._dataset_active)
         out: list[dict[str, Any]] = []
-        for idx, (sample, pred) in enumerate(items):
+        for idx, sample in enumerate(items):
+            pred = None
+            if self._dataset_pred is not None and idx < len(self._dataset_pred):
+                pred = self._dataset_pred[idx]
             public = self._public_sample(
-                sample, pred, f"{self.step}:{idx}", max_points=per_points
+                sample, pred, f"ds:{idx}", max_points=per_points
             )
             if public is not None:
                 public["slot"] = idx
+                public["active"] = idx in active
                 out.append(public)
         return out
 
@@ -582,21 +736,31 @@ class TrainingSession:
             self._val_dirty = True
             self._step_times.clear()
             self._rng = np.random.default_rng(cfg.data.seed)
-            self._sample = generate_sample(
-                cfg.data, np.random.default_rng(cfg.data.seed + 404), augment=True
-            )
-            try:
-                self._sample_pred = model.predict(self._sample["points"].reshape(1, -1))[0]
-            except Exception:
+            self._clear_dataset_locked()
+            self._ensure_dataset_locked(cfg)
+            if self._dataset_samples:
+                self._sample = self._dataset_samples[0]
+                if (
+                    self._dataset_pred is not None
+                    and len(self._dataset_pred) > 0
+                ):
+                    self._sample_pred = self._dataset_pred[0].copy()
+                else:
+                    self._sample_pred = None
+            else:
+                self._sample = generate_sample(
+                    cfg.data, np.random.default_rng(cfg.data.seed + 404), augment=True
+                )
                 self._sample_pred = None
             self._sample_id += 1
-            self._batch = [(self._sample, self._sample_pred)]
         self._emit(self._payload("none"))
         return self.state()
 
     def _payload(self, history_mode: str = "delta") -> dict[str, Any]:
         with self._lock:
-            if self.running:
+            if self._starting:
+                status = "starting"
+            elif self.running:
                 status = "running"
             elif self.model is not None and self.step > 0:
                 status = "paused"
@@ -615,6 +779,9 @@ class TrainingSession:
             payload = {
                 "type": "snapshot",
                 "status": status,
+                "starting": bool(self._starting),
+                "stage_key": self._stage_key,
+                "stage": self._stage,
                 "running": bool(self.running),
                 "needs_restart": bool(self.needs_restart),
                 "step": int(self.step),
@@ -624,13 +791,16 @@ class TrainingSession:
                 "best_val": None if self.best_val is None else round(float(self.best_val), 6),
                 "mae": [round(float(v), 4) for v in self.mae],
                 "exact": round(float(self.exact), 4),
-                "sps": round(float(self.sps), 2) if self.running else 0.0,
+                "sps": round(float(self.sps), 2) if self.running and not self._starting else 0.0,
                 "lr": float(self.config.train.lr),
                 "arch": self.arch,
                 "sample": self._public_sample(self._sample, self._sample_pred, self._sample_id),
-                "batch": self._public_batch(),
-                "batch_total": len(self._batch),
-                "batch_truncated": len(self._batch) > 64,
+                "dataset": self._public_dataset(),
+                "dataset_total": len(self._dataset_samples),
+                "dataset_truncated": len(self._dataset_samples) > 64,
+                "dataset_active": [int(v) for v in self._dataset_active],
+                "dataset_size": int(self.config.data.dataset_size),
+                "epoch": int(self._epoch),
                 "history": entries,
                 "reset": bool(reset),
                 "error": self.error,

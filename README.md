@@ -20,14 +20,22 @@ python3 run.py
 Beim ersten Start passiert automatisch:
 
 1. `uv` wird gefunden (oder lokal installiert).
-2. Eine Python-3.12-Umgebung wird in `.venv/` erstellt.
+2. Eine persistente uv-Umgebung wird unter
+   `~/.cache/topolab/venv-3.12` erstellt (oder `TOPOLAB_VENV`, falls gesetzt).
+   Eine funktionierende vorhandene `.venv` wird weiterverwendet.
 3. Laufzeit-Abhängigkeiten werden aus `requirements.txt` installiert (kein
-   lokales Paket-Build nötig); zusätzlich wird ein CPU-PyTorch-Wheel versucht.
+   lokales Paket-Build nötig); zusätzlich wird ein CPU-PyTorch-Wheel einmalig
+   über den uv-Cache installiert.
 4. Der Prozess re-executed sich unsichtbar in die verwaltete Umgebung und
    startet den Server auf <http://127.0.0.1:8000>.
 
-Falls bereits eine unvollständige `.venv` herumliegt, wird sie automatisch
-ersetzt. `uv` läuft mit `--no-project`/`--no-config`, und die App wird aus dem
+`run.py` nutzt standardmäßig eine **persistente uv-Umgebung außerhalb des
+Repos**, damit PyTorch nicht bei jedem Start neu installiert wird:
+`~/.cache/topolab/venv-3.12`. Eine vorhandene, funktionierende `.venv` wird
+weiterverwendet; nur wenn sie kaputt ist, wird auf die persistente Umgebung
+zurückgegriffen. Mit `TOPOLAB_VENV=/pfad/zum/venv` lässt sich der Ort überschreiben.
+
+`uv` läuft mit `--no-project`/`--no-config`, und die App wird aus dem
 Quellverzeichnis gestartet; fremde oder kaputte Parent-`pyproject.toml`-Dateien
 blockieren den Start dadurch nicht.
 
@@ -44,6 +52,10 @@ python3 run.py --check
 - **Formen kombinieren**: z. B. `3× Kreis` + `1× Torus`, oder Ranges wie
   `1–3× S¹`, `2× S²`, `5× Zylinder`. Pro Zeile lassen sich Anzahl, Größe und
   Oberfläche/Volumen einstellen.
+- **Fester Datensatz**: Standardmäßig werden beim Start **50 Beispiele** der
+  konfigurierten Komposition erzeugt (einstellbar 1–512). Das Training nutzt
+  genau diesen Datensatz; die untere Galerie zeigt alle Beispiele, die aktive
+  Trainings-Batch ist markiert.
 - **Auto-Mix**: Bei aktivierter Option wird pro Probe zufällig aus den
   gelisteten Kompositionszeilen gezogen; Anzahlen und Größen variieren innerhalb
   der eingestellten Ranges. Mehr Zeilen ⇒ mehr Vielfalt.
@@ -62,10 +74,14 @@ python3 run.py --check
   `Betti-Mix` (1–5 T² · 1 T²ⁿ · 2–3 Knoten), `Sphären-Mix`, `Volumen-Trio`,
   `Stretch-Tori`, `Noisy Tori`, `Auto-Mix` und `Alles gemischt`. Ein Klick
   lädt die Daten und startet das Training.
-- **Batch-Galerie**: Während des Trainings werden alle Beispiele der aktuellen
-  Batch angezeigt (bis 64 Miniaturen; Batch-Größe live einstellbar). Jede Karte
-  zeigt links die Struktur, rechts Ziel-Betti und daneben die Netz-Vorhersage.
-  Klick auf eine Karte pinnt den Fokus im Hauptviewer; `Live-Fokus` löst ihn.
+- **Datensatz-Galerie**: Während des Trainings werden alle Beispiele des
+  Datensatzes angezeigt (bis 64 Miniaturen; bei größeren Datensätzen „x von y“).
+  Jede Karte zeigt links die Struktur, rechts Ziel-Betti und die
+  Netz-Vorhersage. Die aktive Batch ist grün markiert; Klick pinnt den Fokus,
+  `Live-Batch` löst ihn. Die Batch-Größe ist live einstellbar.
+- **Sofort-Feedback beim Start**: Spinner-Overlay mit echten Phasen
+  (`Modell`, `Datensatz`, `Validierung`, `Training`), damit sichtbar ist, was
+  während der Initialisierung passiert.
 - **Modell speichern/laden**: Portables `.topo.npz` mit Gewichten,
   Architektur, Konfiguration und Trainingsverlauf. Funktioniert auch über
   Backend-Grenzen hinweg (PyTorch ↔ NumPy), da die Arrays in kanonischer
@@ -79,7 +95,7 @@ python3 run.py --check
   des Heads als Range (pro Run gezogen) oder manuell; Aktivierungen `relu`,
   `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
 - **Live-Training**: Loss, Validierungs-Loss, MAE, Exact-Match, Steps/s,
-  Parameterzahl, Architektur, drehbare 3D-Punktwolke und Batch-Galerie.
+  Parameterzahl, Architektur, drehbare 3D-Punktwolke und Datensatz-Galerie.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables
   NumPy-Autograd-Backend (identische Schnittstelle, z. B. auf Alpine/musl).
 
@@ -87,14 +103,16 @@ python3 run.py --check
 
 - Exakte Anzahlen (z. B. `2× T²`) lernen sehr schnell und präzise: in lokalen
   Tests nach ~150 Steps bei `N=128–256`, Batch 32 und DeepSets etwa 95–100 %
-  Exact-Match auf frischen Proben.
+  Exact-Match auf frischen Proben. Der Standard-Datensatz hat 50 Beispiele
+  (1 Torus); einfach `Training starten` drücken.
 - Ranges und Auto-Mix sind bewusst explorativ. Variierende Anzahlen mehrerer
   Typen sind ein deutlich schwereres Lernziel und brauchen mehr Steps,
   Kapazität und ggf. mehr Punkte pro Wolke.
 - NumPy-Fallback ist funktional, aber langsamer als PyTorch CPU. Für lange
   Läufe lohnt sich der glibc-Container.
-- Die Batch-Galerie zeigt maximal 64 Beispiele pro Snapshot; bei größeren
-  Batches wird das im UI als „x von y“ ausgewiesen.
+- Die Datensatz-Galerie zeigt maximal 64 Beispiele pro Snapshot; bei größeren
+  Datensätzen wird das im UI als „x von y“ ausgewiesen. Das Training nutzt
+  trotzdem den kompletten Datensatz.
 - Tests: `python3 -m unittest discover -s tests -v` (im venv).
 
 ## Topologie-Hinweis
@@ -118,7 +136,8 @@ docker run --rm -p 8000:8000 topo-lab
 
 Benötigt werden: glibc-Basis (Debian/Ubuntu), Python 3.12, `uv`, ca. 2 GB
 Platz, Netzwerkzugriff auf PyPI und `download.pytorch.org`, Port 8000.
-Ohne PyTorch startet die App automatisch mit dem NumPy-Backend.
+Im Container wird die persistente Umgebung unter `/opt/topolab-venv`
+vorgewärmt. Ohne PyTorch startet die App automatisch mit dem NumPy-Backend.
 
 ## Projektstruktur
 

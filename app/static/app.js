@@ -105,6 +105,26 @@ function toast(message, isError = false, duration = 3400) {
   toast._timer = setTimeout(() => el.classList.remove("show"), duration);
 }
 
+const STARTUP_STEPS = ["model", "dataset", "val", "train"];
+
+function showStartup(key, text) {
+  const overlay = $("#startup-overlay");
+  if (!overlay) return;
+  overlay.classList.add("show");
+  $("#startup-stage").textContent = text || "Wird vorbereitet …";
+  const activeIndex = STARTUP_STEPS.indexOf(key);
+  $$("#startup-overlay .startup-steps span").forEach((el, index) => {
+    el.classList.toggle("active", activeIndex === index);
+    el.classList.toggle("done", activeIndex > index);
+  });
+}
+
+function hideStartup() {
+  const overlay = $("#startup-overlay");
+  if (overlay) overlay.classList.remove("show");
+  state.startupFromServer = false;
+}
+
 async function api(path, body) {
   const res = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
@@ -149,9 +169,10 @@ const state = {
   ws: null,
   wsRetry: 0,
   focusSlot: null,
-  batchCache: [],
+  datasetCache: [],
   activePreset: null,
   lastMiniDraw: 0,
+  startupFromServer: false,
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -304,6 +325,7 @@ function hydrateForm() {
   const cfg = state.config;
   if (!cfg) return;
   $("#n-points").value = cfg.data.n_points;
+  $("#dataset-size").value = cfg.data.dataset_size ?? 50;
   $("#seed").value = cfg.data.seed;
   $("#auto-mix").checked = !!cfg.data.auto_mix;
   renderComposition();
@@ -366,6 +388,7 @@ function collectConfig() {
       composition: composition.length ? composition : [{ type: "torus", count_min: 1, count_max: 1, size_min: 0.7, size_max: 1.0, mode: "surface", n: 2 }],
       auto_mix: $("#auto-mix").checked,
       n_points: clamp(toInt($("#n-points").value, 128), 32, 4096),
+      dataset_size: clamp(toInt($("#dataset-size").value, 50), 1, 512),
       noise: clamp(toFloat($("#noise").value, 0), 0, 0.3),
       deform: clamp(toFloat($("#deform").value, 0), 0, 1),
       stretch: clamp(toFloat($("#stretch").value, 0), 0, 1),
@@ -392,7 +415,7 @@ function collectConfig() {
       lr: clamp(toFloat($("#lr").value, 1e-3), 1e-8, 1),
       batch_size: clamp(toInt($("#batch-size").value, 32), 1, 512),
       val_every: clamp(toInt($("#val-every").value, 25), 1, 2000),
-      val_size: clamp(toInt($("#val-size").value, 128), 16, 2048),
+      val_size: clamp(toInt($("#val-size").value, 32), 16, 2048),
       val_augment: $("#val-augment").checked,
       steps_per_sec: clamp(toFloat($("#steps-per-sec").value, 0), 0, 2000),
       weight_decay: clamp(toFloat($("#weight-decay").value, 0), 0, 0.1),
@@ -451,6 +474,7 @@ async function applyPreset(id) {
   state.activePreset = id;
   hydrateForm();
   buildPresets();
+  showStartup("model", `Datenset „${preset.label}“ wird geladen …`);
   try {
     await saveConfig(cfg);
     state.history = [];
@@ -464,6 +488,8 @@ async function applyPreset(id) {
     toast(`Datenset „${preset.label}“ geladen · Training läuft`);
   } catch (err) {
     toast(err.message || "Preset konnte nicht geladen werden", true);
+  } finally {
+    hideStartup();
   }
 }
 
@@ -495,6 +521,7 @@ async function saveModel() {
 }
 
 async function loadModelFile(file) {
+  showStartup("model", "Modell und Datensatz werden geladen …");
   try {
     const buffer = await file.arrayBuffer();
     const res = await fetch("/api/model/import", {
@@ -525,6 +552,8 @@ async function loadModelFile(file) {
     toast("Modell, Architektur und Verlauf geladen");
   } catch (err) {
     toast(err.message || "Modell konnte nicht geladen werden", true);
+  } finally {
+    hideStartup();
   }
 }
 
@@ -532,15 +561,19 @@ async function loadModelFile(file) {
 function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
     const running = state.snapshot?.running;
+    if (!running) showStartup("model", "Training wird vorbereitet …");
     try {
       const res = await api(running ? "/api/session/pause" : "/api/session/start", {});
       applySnapshot(res);
     } catch (err) {
       toast(err.message, true);
+    } finally {
+      if (!running) hideStartup();
     }
   });
 
   $("#btn-reset").addEventListener("click", async () => {
+    showStartup("model", "Modell und Datensatz werden neu erzeugt …");
     try {
       const res = await api("/api/session/reset", {});
       state.history = [];
@@ -551,6 +584,8 @@ function bindControls() {
       toast("Training und Modell zurückgesetzt");
     } catch (err) {
       toast(err.message, true);
+    } finally {
+      hideStartup();
     }
   });
 
@@ -606,6 +641,8 @@ function bindControls() {
 
   $("#n-points").addEventListener("input", () => { updateInDim(); pushConfigSoon(); });
   $("#n-points").addEventListener("change", () => pushConfigSoon.flush());
+  $("#dataset-size").addEventListener("input", () => pushConfigSoon());
+  $("#dataset-size").addEventListener("change", () => pushConfigSoon.flush());
   $("#seed").addEventListener("change", () => pushConfigSoon.flush());
 
   $$("#arch-mode button").forEach((btn) => {
@@ -782,6 +819,16 @@ function applySnapshot(snapshot, opts = {}) {
   state.snapshot = snapshot;
   if (snapshot.backend) state.backend = snapshot.backend;
 
+  if (snapshot.starting) {
+    state.startupFromServer = true;
+    showStartup(
+      snapshot.stage_key || "model",
+      snapshot.stage || "Training wird vorbereitet …",
+    );
+  } else if (state.startupFromServer) {
+    hideStartup();
+  }
+
   renderStatus(snapshot);
   renderArch(snapshot.arch, snapshot.needs_restart);
 
@@ -791,19 +838,19 @@ function applySnapshot(snapshot, opts = {}) {
   }
   if (!snapshot.error) state.lastError = null;
 
-  state.batchCache = Array.isArray(snapshot.batch) ? snapshot.batch : [];
+  state.datasetCache = Array.isArray(snapshot.dataset) ? snapshot.dataset : [];
   if (
     state.focusSlot != null
-    && !state.batchCache.some((item) => item.slot === state.focusSlot)
+    && !state.datasetCache.some((item) => item.slot === state.focusSlot)
   ) {
     state.focusSlot = null;
   }
-  renderBatch(state.batchCache, snapshot);
+  renderDataset(state.datasetCache, snapshot);
 
   let hero = snapshot.sample;
   let allowLog = true;
   if (state.focusSlot != null) {
-    const focused = state.batchCache.find((item) => item.slot === state.focusSlot);
+    const focused = state.datasetCache.find((item) => item.slot === state.focusSlot);
     if (focused) {
       hero = focused;
       allowLog = false;
@@ -832,7 +879,10 @@ function renderStatus(s) {
   if (hasError) status = "error";
   const pill = $("#status-pill");
   pill.className = `status-pill ${status}`;
-  const labels = { running: "Läuft", paused: "Pausiert", idle: "Bereit", error: "Fehler" };
+  const labels = {
+    running: "Läuft", paused: "Pausiert", idle: "Bereit",
+    starting: "Startet …", error: "Fehler",
+  };
   $("#status-text").textContent = labels[status] || status;
   $("#foot-status").textContent = labels[status] || status;
   $("#run-state").textContent = labels[status] || status;
@@ -860,7 +910,11 @@ function renderStatus(s) {
   const label = $("#btn-start-label");
   const ico = $("#btn-start-ico");
   btn.classList.toggle("running", running);
-  if (running) {
+  btn.disabled = !!s.starting;
+  if (s.starting) {
+    label.textContent = "Startet …";
+    ico.textContent = "◌";
+  } else if (running) {
     label.textContent = "Pause";
     ico.textContent = "❚❚";
   } else if (s.needs_restart) {
@@ -986,8 +1040,12 @@ function renderSample(sample, snapshot, opts = {}) {
   const sourceN = sample.source_points || n;
   const pointText = sourceN > n ? `${fmtInt(n)} von ${fmtInt(sourceN)}` : fmtInt(n);
   $("#viewer-caption").textContent = `${pointText} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}${viewerFallback ? " · 2D-Projektion" : ""}`;
-  $("#foot-sample").textContent = `${opts.focus ? "Fokus" : "Probe"} · ${sample.slot ?? sample.id}`;
-  $("#sample-title").textContent = opts.focus ? `Fokus · Slot ${sample.slot}` : `Probe #${sample.id}`;
+  $("#foot-sample").textContent = opts.focus
+    ? `Beispiel ${Number(sample.slot) + 1}`
+    : `Probe · ${sample.id}`;
+  $("#sample-title").textContent = opts.focus
+    ? `Fokus · Beispiel ${Number(sample.slot) + 1}`
+    : `Probe #${sample.id}`;
 
   if (pred && opts.log !== false) {
     const err = pred.reduce((acc, v, i) => acc + Math.abs(v - target[i]), 0);
@@ -1073,26 +1131,25 @@ function ensureBatchCards(grid, count) {
   return cards;
 }
 
-function renderBatch(batch, snapshot) {
+function renderDataset(batch, snapshot) {
   const grid = $("#batch-grid");
   if (!grid) return;
-  const total = snapshot?.batch_total ?? batch.length;
-  const truncated = !!snapshot?.batch_truncated;
+  const total = snapshot?.dataset_total ?? batch.length;
+  const truncated = !!snapshot?.dataset_truncated;
+  const datasetSize = snapshot?.dataset_size ?? state.config?.data?.dataset_size ?? "–";
   const batchSize = state.config?.train?.batch_size ?? "–";
+  const activeCount = Array.isArray(snapshot?.dataset_active) ? snapshot.dataset_active.length : 0;
+  const epoch = snapshot?.epoch ?? 0;
   const shown = batch.length;
-  const targetSize = Number(batchSize);
-  const stale = !truncated && Number.isFinite(targetSize) && shown !== targetSize;
-  $("#batch-info").textContent = truncated
-    ? `Batch ${batchSize} · ${shown} von ${total}`
-    : stale
-      ? `Batch ${batchSize} · ${shown} aus letzter Batch`
-      : `Batch ${batchSize} · ${shown} gezeigt`;
+  let info = `Datensatz ${datasetSize} · Batch ${activeCount}/${batchSize} · Epoche ${epoch}`;
+  if (truncated) info += ` · ${shown} von ${total} gezeigt`;
+  $("#batch-info").textContent = info;
   $("#batch-hint").textContent = truncated
-    ? `Aus Performance-Gründen werden die ersten ${batch.length} von ${total} Beispielen gezeigt. Pausiere, um in Ruhe zu inspizieren.`
-    : "Während des Trainings erscheinen hier alle Beispiele der aktuellen Batch – links die Struktur, rechts Ziel und Netz-Vorhersage. Klicke eine Karte für den Fokus im Hauptviewer.";
+    ? `Aus Performance-Gründen werden die ersten ${shown} von ${total} Beispielen gezeigt. Die aktive Batch ist markiert.`
+    : "Alle Beispiele des Datensatzes. Die aktive Trainings-Batch ist grün markiert; Klick auf eine Karte pinnt den Fokus im Hauptviewer.";
   $("#btn-batch-live").classList.toggle("active", state.focusSlot == null);
   if (!batch.length) {
-    grid.innerHTML = `<div class="empty-small">Noch keine Batch – Training starten.</div>`;
+    grid.innerHTML = `<div class="empty-small">Noch kein Datensatz – Training starten.</div>`;
     return;
   }
   const cards = ensureBatchCards(grid, batch.length);
@@ -1112,6 +1169,7 @@ function renderBatch(batch, snapshot) {
     card.dataset.slot = String(sample.slot ?? index);
     card.title = detail;
     card.classList.toggle("selected", state.focusSlot === sample.slot);
+    card.classList.toggle("active", !!sample.active);
     const comp = $(".batch-comp", card);
     comp.textContent = summary;
     comp.title = detail;
@@ -1188,12 +1246,12 @@ function focusSlot(slot) {
     return;
   }
   state.focusSlot = slot;
-  const item = state.batchCache.find((sample) => sample.slot === slot);
+  const item = state.datasetCache.find((sample) => sample.slot === slot);
   if (item) {
     state.sampleId = String(item.id);
     renderSample(item, state.snapshot, { log: false, focus: true });
   }
-  renderBatch(state.batchCache, state.snapshot);
+  renderDataset(state.datasetCache, state.snapshot);
 }
 
 function focusLive() {
@@ -1202,7 +1260,7 @@ function focusLive() {
     state.sampleId = String(state.snapshot.sample.id);
     renderSample(state.snapshot.sample, state.snapshot, { log: true });
   }
-  renderBatch(state.batchCache, state.snapshot);
+  renderDataset(state.datasetCache, state.snapshot);
 }
 
 /* ------------------------------------------------------------------- chart */

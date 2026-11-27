@@ -270,10 +270,11 @@ class TrainerSmokeTest(unittest.TestCase):
         payload = session._payload("delta")
         self.assertIn("sample", payload)
         self.assertEqual(payload["arch"]["mode"], "deepsets")
-        self.assertEqual(len(payload["batch"]), 4)
-        self.assertEqual(payload["batch_total"], 4)
-        self.assertIn("points", payload["batch"][0])
-        self.assertIn("betti", payload["batch"][0])
+        self.assertEqual(payload["dataset_total"], 50)
+        self.assertEqual(len(payload["dataset"]), 50)
+        self.assertEqual(len(payload["dataset_active"]), 4)
+        self.assertIn("points", payload["dataset"][0])
+        self.assertIn("betti", payload["dataset"][0])
         session.shutdown()
 
 
