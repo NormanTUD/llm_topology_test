@@ -58,6 +58,8 @@ def _run(
     _append_log("\n$ " + " ".join(map(str, cmd)) + "\n")
     run_env = os.environ.copy()
     run_env.setdefault("UV_LINK_MODE", "copy")
+    run_env.setdefault("UV_NO_PROJECT", "1")
+    run_env.setdefault("UV_NO_CONFIG", "1")
     if env:
         run_env.update(env)
     if quiet:
