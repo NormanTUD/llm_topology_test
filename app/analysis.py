@@ -329,3 +329,137 @@ class ActivationModel:
             "weight": weight_info,
             "layer": layer,
         }
+
+
+# --------------------------------------------------------- mechanism probes
+def _standardize(matrix: np.ndarray) -> np.ndarray:
+    matrix = np.asarray(matrix, dtype=np.float64)
+    mean = matrix.mean(axis=0, keepdims=True)
+    std = matrix.std(axis=0, keepdims=True)
+    std[std < 1e-8] = 1.0
+    return (matrix - mean) / std
+
+
+def _ridge_cv(matrix: np.ndarray, targets: np.ndarray, folds: int = 5, alpha: float = 1.0) -> dict[str, Any]:
+    matrix = np.asarray(matrix, dtype=np.float64)
+    targets = np.asarray(targets, dtype=np.float64)
+    n = len(matrix)
+    if n < 4:
+        return {"mae": [None, None, None], "r2": None, "exact": None, "n": n}
+    folds = max(2, min(folds, n))
+    rng = np.random.default_rng(1234)
+    order = rng.permutation(n)
+    buckets = np.array_split(order, folds)
+    pred = np.zeros_like(targets)
+    for bucket in buckets:
+        test = np.zeros(n, dtype=bool)
+        test[bucket] = True
+        train = ~test
+        if not test.any() or not train.any():
+            continue
+        xtr = _standardize(matrix[train])
+        xte = _standardize(matrix[test])
+        ytr = targets[train]
+        yte = targets[test]
+        xc = xtr - xtr.mean(axis=0, keepdims=True)
+        ymean = ytr.mean(axis=0, keepdims=True)
+        yc = ytr - ymean
+        try:
+            u, s, vt = np.linalg.svd(xc, full_matrices=False)
+            shrink = s / (s * s + alpha)
+            coef = vt.T @ (shrink[:, None] * (u.T @ yc))
+            pred[test] = (xte - xte.mean(axis=0, keepdims=True)) @ coef + ymean
+        except np.linalg.LinAlgError:
+            pred[test] = np.nan
+    valid = np.isfinite(pred).all(axis=1)
+    if not valid.any():
+        return {"mae": [None, None, None], "r2": None, "exact": None, "n": n}
+    mae = np.mean(np.abs(pred[valid] - targets[valid]), axis=0)
+    total = np.sum((targets[valid] - targets[valid].mean(axis=0)) ** 2)
+    r2 = None if total <= 1e-12 else 1.0 - float(np.sum((pred[valid] - targets[valid]) ** 2) / total)
+    rounded = np.maximum(np.floor(pred[valid] + 0.5), 0.0)
+    exact = float(np.mean(np.all(rounded == targets[valid], axis=1)))
+    return {
+        "mae": [float(v) for v in mae],
+        "mae_mean": float(np.mean(mae)),
+        "r2": r2,
+        "exact": exact,
+        "n": int(valid.sum()),
+    }
+
+
+def _knn_cv(matrix: np.ndarray, targets: np.ndarray, k: int = 5) -> dict[str, Any]:
+    matrix = _standardize(matrix)
+    targets = np.asarray(targets, dtype=np.float64)
+    n = len(matrix)
+    if n < 3:
+        return {"mae_mean": None, "exact": None}
+    k = max(1, min(k, n - 1))
+    diff = matrix[:, None, :] - matrix[None, :, :]
+    distances = np.linalg.norm(diff, axis=2)
+    np.fill_diagonal(distances, np.inf)
+    nearest = np.argsort(distances, axis=1)[:, :k]
+    pred = targets[nearest].mean(axis=1)
+    mae = float(np.mean(np.abs(pred - targets)))
+    rounded = np.maximum(np.floor(pred + 0.5), 0.0)
+    exact = float(np.mean(np.all(rounded == targets, axis=1)))
+    return {"mae_mean": mae, "exact": exact}
+
+
+def _intrinsic(matrix: np.ndarray) -> dict[str, Any]:
+    matrix = np.asarray(matrix, dtype=np.float64)
+    if matrix.shape[0] < 2:
+        return {"participation": 0.0, "effective_rank": 0.0, "explained": [0.0, 0.0, 0.0]}
+    centered = matrix - matrix.mean(axis=0, keepdims=True)
+    try:
+        s = np.linalg.svd(centered, compute_uv=False)
+    except np.linalg.LinAlgError:
+        return {"participation": 0.0, "effective_rank": 0.0, "explained": [0.0, 0.0, 0.0]}
+    eig = s * s
+    total = float(eig.sum())
+    if total <= 1e-12:
+        return {"participation": 0.0, "effective_rank": 0.0, "explained": [0.0, 0.0, 0.0]}
+    participation = float(total * total / max(1e-12, float(np.sum(eig * eig))))
+    probs = eig / total
+    probs = probs[probs > 1e-12]
+    effective = float(np.exp(-float(np.sum(probs * np.log(probs)))))
+    explained = [float(v) for v in (eig[:3] / total)]
+    return {"participation": participation, "effective_rank": effective, "explained": explained}
+
+
+def _linear_cka(x: np.ndarray, y: np.ndarray) -> float:
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    x = x - x.mean(axis=0, keepdims=True)
+    y = y - y.mean(axis=0, keepdims=True)
+    num = float(np.linalg.norm(x.T @ y, "fro") ** 2)
+    den = float(np.linalg.norm(x.T @ x, "fro") * np.linalg.norm(y.T @ y, "fro"))
+    return 0.0 if den <= 1e-12 else num / den
+
+
+def _cka_matrix(matrices: list[np.ndarray]) -> list[list[float]]:
+    return [[_linear_cka(a, b) for b in matrices] for a in matrices]
+
+
+def _neuron_atlas(matrix: np.ndarray, targets: np.ndarray) -> dict[str, Any]:
+    matrix = _standardize(matrix)
+    targets = np.asarray(targets, dtype=np.float64)
+    n = len(matrix)
+    if n < 3:
+        return {"units": []}
+    yc = targets - targets.mean(axis=0, keepdims=True)
+    ystd = yc.std(axis=0)
+    ystd[ystd < 1e-8] = 1.0
+    corr = (matrix.T @ yc) / max(1, n) / ystd
+    units = []
+    for dim in range(3):
+        order = np.argsort(-np.abs(corr[:, dim]))[:6]
+        for idx in order:
+            units.append(
+                {
+                    "unit": int(idx),
+                    "dim": int(dim),
+                    "corr": float(corr[idx, dim]),
+                }
+            )
+    return {"units": units}

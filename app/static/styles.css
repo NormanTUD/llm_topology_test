@@ -1031,3 +1031,40 @@ textarea:focus { border-color: rgba(34, 211, 238, 0.5); box-shadow: 0 0 0 3px rg
 /* all galleries use natural page height, no inner scroll */
 .batch-grid, .test-grid { flex: none; min-height: 0; height: auto; }
 .batch-panel { display: flex; flex-direction: column; }
+
+/* ------------------------------------------------------------- mechanism */
+.mechanism-body { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.mechanism-insight { padding: 11px 13px; border-left: 2px solid rgba(34,211,238,.45); background: rgba(34,211,238,.035); border-radius: 0 10px 10px 0; font-size: 10.5px; line-height: 1.65; color: #b9c8dc; }
+.mechanism-insight b { color: var(--cyan-soft); }
+.mechanism-grid { display: grid; grid-template-columns: minmax(260px, .75fr) minmax(0, 1.25fr); gap: 12px; align-items: start; }
+.mechanism-table { border: 1px solid var(--line-soft); border-radius: 12px; padding: 6px 8px; background: rgba(2,6,14,.24); }
+.mechanism-table table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 8px; }
+.mechanism-table th { text-align: right; color: var(--dim); font-weight: 500; padding: 5px 4px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+.mechanism-table th:first-child, .mechanism-table td:first-child { text-align: left; }
+.mechanism-table td { padding: 4px; border-bottom: 1px solid rgba(148,163,184,.06); color: var(--muted); white-space: nowrap; }
+.mechanism-table tr.best td { color: var(--lime); background: rgba(163,230,53,.035); }
+.mechanism-table .probe-good { color: var(--lime); }
+.mechanism-table .probe-bad { color: var(--rose); }
+.mechanism-atlas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.atlas-block { border: 1px solid var(--line-soft); border-radius: 10px; padding: 8px 9px; background: rgba(255,255,255,.015); }
+.atlas-block h4 { margin: 0 0 5px; font-size: 9px; color: var(--muted); }
+.atlas-row { display: grid; grid-template-columns: 32px 1fr 34px; gap: 5px; align-items: center; font-family: var(--mono); font-size: 8px; color: var(--dim); }
+.atlas-row .bar { height: 5px; border-radius: 99px; background: rgba(148,163,184,.12); overflow: hidden; }
+.atlas-row .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--pink)); }
+.atlas-row b { color: var(--text); font-weight: 500; text-align: right; }
+@media (max-width: 980px) {
+  .mechanism-grid { grid-template-columns: 1fr; }
+  .mechanism-atlas { grid-template-columns: 1fr; }
+}
+
+/* --------------------------------------------------- mechanism methods */
+.mechanism-methods { grid-template-columns: repeat(6, 1fr); margin: 0; }
+.mechanism-methods button { font-size: 8px; padding: 0 4px; }
+.mechanism-method-text { padding: 9px 11px; border: 1px solid rgba(34,211,238,.14); border-radius: 9px; background: rgba(34,211,238,.03); font-size: 9.5px; line-height: 1.6; color: #a9b9cd; }
+.mechanism-method-text b { color: var(--cyan-soft); }
+.mechanism-timeline-head { display: flex; justify-content: space-between; align-items: center; font-size: 7.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
+.mechanism-timeline-head span:last-child { font-family: var(--mono); letter-spacing: 0; text-transform: none; color: var(--muted); }
+.mechanism-events { display: flex; flex-direction: column; gap: 3px; max-height: none; }
+.mechanism-event { padding: 5px 8px; border-left: 2px solid rgba(163,230,53,.4); border-radius: 0 6px 6px 0; background: rgba(163,230,53,.035); font-size: 8.5px; color: var(--muted); }
+.mechanism-event b { color: var(--lime); font-family: var(--mono); }
+@media (max-width: 980px) { .mechanism-methods { grid-template-columns: repeat(3, 1fr); } }

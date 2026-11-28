@@ -9,7 +9,16 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .analysis import ActivationModel, _pca3, _tda
+from .analysis import (
+    ActivationModel,
+    _cka_matrix,
+    _intrinsic,
+    _knn_cv,
+    _neuron_atlas,
+    _pca3,
+    _ridge_cv,
+    _tda,
+)
 from .config import AppConfig, DataConfig
 from .nn import BACKEND_NAME, TORCH_AVAILABLE, make_model, sample_architecture
 from .shapes import generate_sample
@@ -159,11 +168,18 @@ class TrainingSession:
         return payload
 
     def pause(self) -> dict[str, Any]:
-        with self._lock:
-            self.running = False
-            self.sps = 0.0
+        # Set the flag immediately, without waiting for a possibly long model
+        # step or dataset generation to release the lock.
+        self.running = False
+        self.sps = 0.0
         self._wake.set()
-        payload = self._payload("delta")
+        acquired = self._lock.acquire(timeout=0.05)
+        if not acquired:
+            return {"type": "ack", "status": "paused", "running": False}
+        try:
+            payload = self._payload("delta")
+        finally:
+            self._lock.release()
         self._emit(payload)
         return payload
 
@@ -497,6 +513,11 @@ class TrainingSession:
             try:
                 began = time.perf_counter()
                 self._train_step()
+                with self._lock:
+                    paused_now = not self.running
+                if paused_now:
+                    self._emit(self._payload("delta"))
+                    continue
                 elapsed = time.perf_counter() - began
                 with self._lock:
                     limit = self.config.train.steps_per_sec
@@ -761,6 +782,115 @@ class TrainingSession:
             "epoch": epoch,
             "activation": activation,
             "backend": BACKEND_NAME,
+            "mode": model.mode,
+        }
+
+    def analyze_mechanism(self) -> dict[str, Any]:
+        with self._lock:
+            if self.model is None:
+                raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
+            if not self._dataset_samples:
+                self._ensure_dataset_locked(self.config)
+            if not self._dataset_samples:
+                raise ValueError("Kein Datensatz vorhanden.")
+            arch = dict(self.arch or {})
+            activation = self.config.net.activation
+            arrays = self.model.export_arrays()
+            count = min(len(self._dataset_samples), 64)
+            examples_x = self._dataset_x[:count].copy()
+            targets = self._dataset_y[:count].copy()
+            step = int(self.step)
+            epoch = int(self._epoch)
+        model = ActivationModel(arch, activation, arrays)
+        catalog = model.catalog()
+        wanted = {"input", "post", "pool", "output"}
+        entries = []
+        for item in catalog:
+            if item["source"] != "examples":
+                continue
+            if item["kind"] not in wanted:
+                continue
+            if item["id"] == "input_flat" and int(item["shape"][0]) > 2048:
+                continue
+            entries.append(item)
+        if not entries:
+            raise ValueError("Keine analysierbaren Layer gefunden.")
+        rows = []
+        matrices = []
+        labels = []
+        for item in entries:
+            matrix = np.asarray(
+                model.representations(item["id"], examples_x, "examples")
+            )
+            if matrix.ndim == 1:
+                matrix = matrix[:, None]
+            probe = _ridge_cv(matrix, targets)
+            knn = _knn_cv(matrix, targets)
+            intrinsic = _intrinsic(matrix)
+            rows.append(
+                {
+                    "id": item["id"],
+                    "label": item["label"],
+                    "shape": [int(matrix.shape[0]), int(matrix.shape[1])],
+                    "activation": item.get("activation"),
+                    "probe_mae": probe["mae"],
+                    "probe_mae_mean": probe.get("mae_mean"),
+                    "probe_r2": probe.get("r2"),
+                    "probe_exact": probe.get("exact"),
+                    "knn_mae": knn.get("mae_mean"),
+                    "knn_exact": knn.get("exact"),
+                    "participation": intrinsic["participation"],
+                    "effective_rank": intrinsic["effective_rank"],
+                    "explained": intrinsic["explained"],
+                }
+            )
+            matrices.append(matrix)
+            labels.append(item["label"])
+        cka = _cka_matrix(matrices)
+        best_by_dim = []
+        dim_names = ["b₀", "b₁", "b₂"]
+        for dim in range(3):
+            choices = [
+                (row["probe_mae"][dim], row)
+                for row in rows
+                if row["probe_mae"][dim] is not None
+            ]
+            if choices:
+                best = min(choices, key=lambda pair: pair[0])
+                best_by_dim.append(
+                    {"dim": dim, "label": dim_names[dim], "layer": best[1]["label"], "mae": best[0]}
+                )
+        with_mae = [row for row in rows if row.get("probe_mae_mean") is not None]
+        best_row = min(with_mae, key=lambda row: row["probe_mae_mean"]) if with_mae else rows[-1]
+        best_index = rows.index(best_row)
+        atlas = _neuron_atlas(matrices[best_index], targets)
+        target_means = np.mean(targets, axis=0).tolist()
+        output_row = next((row for row in rows if row["id"] == "out"), rows[-1])
+        probe_parts = [
+            f"{item['label']}: CV-MAE {item['mae']:.3f}" for item in best_by_dim
+        ]
+        insight = (
+            f"Lineare Probes zeigen: {'; '.join(probe_parts)}. "
+            f"Die beste Gesamtrepräsentation ist {best_row['label']} "
+            f"(CV-MAE {best_row['probe_mae_mean']:.3f}, kNN-MAE {best_row.get('knn_mae') or 0:.3f}). "
+            f"Der Output erreicht CV-MAE {output_row['probe_mae_mean']:.3f}. "
+            f"Effektive Dimension: {best_row['effective_rank']:.2f} von {best_row['shape'][1]}."
+        )
+        return {
+            "ok": True,
+            "rows": rows,
+            "cka": cka,
+            "layer_labels": labels,
+            "best_by_dim": best_by_dim,
+            "best_layer": best_row["label"],
+            "best_layer_id": best_row["id"],
+            "insight": insight,
+            "atlas": atlas,
+            "targets": targets.tolist(),
+            "target_mean": target_means,
+            "n": int(len(targets)),
+            "step": step,
+            "epoch": epoch,
             "mode": model.mode,
         }
 

@@ -206,6 +206,14 @@ const state = {
     maxdim: 1, output: 1, auto: true,
   },
   test: { data: null },
+  mechanism: null,
+  mechanismLoading: false,
+  mechanismHistory: [],
+  mechanismEvents: [],
+  mechanismMethod: "linear",
+  mechanismLive: true,
+  mechanismLast: 0,
+  pauseRequested: false,
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -588,11 +596,18 @@ async function loadModelFile(file) {
     state.focusSlot = null;
     state.logs = [];
     state.activePreset = null;
+    state.mechanism = null;
+    state.mechanismHistory = [];
+    state.mechanismEvents = [];
     hydrateForm();
     buildPresets();
     setBackend(state.backend);
     applySnapshot(data.snapshot, { initial: true });
     renderSampleLog();
+    renderMechanismEvents();
+    renderMechanismTimeline();
+    const mechStatus = $("#mechanism-status");
+    if (mechStatus) mechStatus.textContent = "nicht berechnet";
     $("#model-state").textContent = `geladen · ${file.name}`;
     toast("Modell, Architektur und Verlauf geladen");
   } catch (err) {
@@ -635,9 +650,275 @@ function activateTab(name) {
     populateAnalysisSamples();
     renderConfusion($("#confusion-grid"), state.snapshot?.confusion);
     refreshAnalysis(true);
+    scheduleMechanismRefresh(true);
   } else if (name === "models") {
     updateModelDetails();
   }
+}
+
+async function refreshMechanism() {
+  if (state.mechanismLoading) return;
+  state.mechanismLoading = true;
+  state.mechanismLast = performance.now();
+  const status = $("#mechanism-status");
+  if (status) status.textContent = "berechne …";
+  try {
+    const res = await fetch("/api/mechanism");
+    if (!res.ok) {
+      let detail = res.statusText;
+      try { const data = await res.json(); detail = data.detail || detail; } catch (_) { /* ignore */ }
+      throw new Error(detail);
+    }
+    const data = await res.json();
+    state.mechanism = data;
+    recordMechanism(data);
+    renderMechanism(data);
+    renderMechanismMethod(data);
+    if (status) status.textContent = `Schritt ${data.step} · ${data.n} Beispiele`;
+  } catch (err) {
+    if (status) status.textContent = err.message || "fehlgeschlagen";
+    toast(err.message || "Mechanik-Analyse fehlgeschlagen", true);
+  } finally {
+    state.mechanismLoading = false;
+  }
+}
+
+function renderMechanism(data) {
+  const insight = $("#mechanism-insight");
+  if (insight) insight.innerHTML = esc(data.insight).replace(/\n/g, "<br>");
+  const rows = data.rows || [];
+  const best = data.best_layer_id;
+  const table = $("#mechanism-table");
+  if (table) {
+    table.innerHTML = `<table><thead><tr><th>Layer</th><th>Shape</th><th>MAE b₀</th><th>b₁</th><th>b₂</th><th>Exact</th><th>kNN</th><th>R²</th><th>eff.dim</th></tr></thead><tbody>` +
+      rows.map((row) => {
+        const mae = row.probe_mae.map((v) => v == null ? "–" : v.toFixed(2)).join("</td><td>");
+        const cls = row.probe_mae_mean != null && row.probe_mae_mean < 0.25 ? "probe-good" : "probe-bad";
+        return `<tr class="${row.id === best ? "best" : ""}"><td>${esc(row.label)}</td><td>${row.shape.join("×")}</td><td>${mae}</td><td class="${cls}">${row.probe_exact == null ? "–" : (100 * row.probe_exact).toFixed(0) + "%"}</td><td>${row.knn_mae == null ? "–" : row.knn_mae.toFixed(2)}</td><td>${row.probe_r2 == null ? "–" : row.probe_r2.toFixed(2)}</td><td>${row.effective_rank.toFixed(1)}</td></tr>`;
+      }).join("") + `</tbody></table>`;
+  }
+  const canvas = $("#mechanism-cka");
+  if (canvas && data.cka) {
+    const { ctx, w, h } = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    const labels = data.layer_labels || [];
+    const n = labels.length;
+    const left = 84, bottom = 40, top = 8, right = 8;
+    const cw = (w - left - right) / Math.max(1, n);
+    const ch = (h - top - bottom) / Math.max(1, n);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        const v = clamp(data.cka[i][j] || 0, 0, 1);
+        ctx.fillStyle = `rgba(${Math.round(34 + 210 * (1 - v))}, ${Math.round(100 + 140 * v)}, ${Math.round(180 - 60 * v)}, ${0.18 + 0.8 * v})`;
+        ctx.fillRect(left + j * cw, top + i * ch, cw - 1, ch - 1);
+      }
+    }
+    ctx.fillStyle = "rgba(148,163,184,.65)"; ctx.font = "7px ui-monospace, monospace";
+    labels.forEach((label, idx) => {
+      ctx.save();
+      ctx.translate(8, top + (idx + 0.5) * ch);
+      ctx.fillText(label.slice(0, 18), 0, 2);
+      ctx.restore();
+    });
+    ctx.save(); ctx.translate(left + (n * cw) / 2, h - 14); ctx.fillText("CKA zwischen Layern (dunkel = unähnlich, neon = ähnlich)", -70, 0); ctx.restore();
+  }
+  const atlas = $("#mechanism-atlas");
+  if (atlas) {
+    const units = data.atlas?.units || [];
+    atlas.innerHTML = [0, 1, 2].map((dim) => {
+      const items = units.filter((u) => u.dim === dim).slice(0, 6);
+      return `<div class="atlas-block"><h4>Top-Units für ${["b₀", "b₁", "b₂"][dim]}</h4>${items.map((u) => {
+        const width = Math.min(100, Math.abs(u.corr) * 100);
+        return `<div class="atlas-row"><span>#${u.unit}</span><span class="bar"><i style="width:${width}%"></i></span><b>${u.corr.toFixed(2)}</b></div>`;
+      }).join("") || '<div class="empty-small">–</div>'}</div>`;
+    }).join("");
+  }
+}
+
+function recordMechanism(data) {
+  const rows = data.rows || [];
+  if (!rows.length) return;
+  const outputRow = rows.find((row) => row.id === "out") || rows[rows.length - 1];
+  const bestRow = rows.reduce((best, row) => {
+    const value = row.probe_mae_mean;
+    return value != null && (best.probe_mae_mean == null || value < best.probe_mae_mean) ? row : best;
+  }, rows[0]);
+  const dims = (data.best_by_dim || []).map((item) => item.mae);
+  const entry = {
+    step: data.step,
+    outputMae: outputRow?.probe_mae_mean ?? null,
+    bestMae: bestRow?.probe_mae_mean ?? null,
+    bestLayer: bestRow?.label || "–",
+    dims,
+    bestByDim: data.best_by_dim || [],
+  };
+  const history = state.mechanismHistory;
+  if (history.length && data.step < history[history.length - 1].step) {
+    history.length = 0;
+    state.mechanismEvents.length = 0;
+  }
+  const previous = history[history.length - 1];
+  if (previous && previous.step === entry.step) {
+    history[history.length - 1] = entry;
+  } else {
+    if (previous) {
+      const events = state.mechanismEvents;
+      (entry.bestByDim || []).forEach((item, idx) => {
+        const before = previous.dims?.[idx];
+        if (before != null && item.mae != null && before - item.mae > 0.08) {
+          events.unshift({ step: entry.step, text: `${item.label}-Probe springt: ${before.toFixed(2)} → ${item.mae.toFixed(2)} (${item.layer})` });
+        }
+      });
+      if (previous.outputMae != null && entry.outputMae != null && previous.outputMae - entry.outputMae > 0.08) {
+        events.unshift({ step: entry.step, text: `Output-Probe verbessert: ${previous.outputMae.toFixed(2)} → ${entry.outputMae.toFixed(2)}` });
+      }
+      if (previous.bestLayer !== entry.bestLayer) {
+        events.unshift({ step: entry.step, text: `Beste Repräsentation wandert: ${previous.bestLayer} → ${entry.bestLayer}` });
+      }
+      if (events.length > 16) events.length = 16;
+    }
+    history.push(entry);
+    if (history.length > 400) history.shift();
+  }
+  renderMechanismTimeline();
+  renderMechanismEvents();
+}
+
+function renderMechanismEvents() {
+  const wrap = $("#mechanism-events");
+  if (!wrap) return;
+  if (!state.mechanismEvents.length) {
+    wrap.innerHTML = `<div class="empty-small">Noch keine Sprünge erkannt – Live-Analyse sammelt Messpunkte.</div>`;
+    return;
+  }
+  wrap.innerHTML = state.mechanismEvents.map((event) => `<div class="mechanism-event"><b>Step ${event.step}</b> · ${esc(event.text)}</div>`).join("");
+}
+
+function renderMechanismTimeline() {
+  const canvas = $("#mechanism-timeline");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const history = state.mechanismHistory;
+  if (history.length < 2) {
+    ctx.fillStyle = "rgba(148,163,184,.6)";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.fillText("Sammle Probe-Messpunkte während des Trainings …", 12, h / 2);
+    const info = $("#mechanism-timeline-info");
+    if (info) info.textContent = history.length ? `${history.length} Messpunkt` : "–";
+    return;
+  }
+  const series = [
+    { key: "outputMae", color: "#22d3ee", label: "Output" },
+    { key: "bestMae", color: "#a3e635", label: "beste Schicht" },
+  ];
+  const all = [];
+  history.forEach((entry) => {
+    series.forEach((s) => { if (entry[s.key] != null) all.push(entry[s.key]); });
+    (entry.dims || []).forEach((v) => { if (v != null) all.push(v); });
+  });
+  if (!all.length) return;
+  const xMin = history[0].step, xMax = history[history.length - 1].step;
+  const yMax = Math.max(0.15, ...all) * 1.08;
+  const padL = 28, padR = 8, padT = 7, padB = 15;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const px = (step) => padL + ((step - xMin) / Math.max(1, xMax - xMin)) * plotW;
+  const py = (value) => padT + (1 - value / yMax) * plotH;
+  ctx.strokeStyle = "rgba(148,163,184,.1)";
+  for (let i = 0; i <= 3; i++) {
+    const y = padT + (i / 3) * plotH;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillStyle = "rgba(148,163,184,.55)"; ctx.font = "8px ui-monospace, monospace";
+    ctx.fillText((yMax * (1 - i / 3)).toFixed(2), 2, y + 3);
+  }
+  ["#f472b6", "#a78bfa", "#fbbf24"].forEach((color, dim) => {
+    const points = history.filter((entry) => entry.dims?.[dim] != null);
+    if (!points.length) return;
+    ctx.beginPath();
+    points.forEach((entry, idx) => {
+      const x = px(entry.step), y = py(entry.dims[dim]);
+      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.globalAlpha = 0.7; ctx.stroke(); ctx.globalAlpha = 1;
+  });
+  series.forEach((s) => {
+    const points = history.filter((entry) => entry[s.key] != null);
+    if (!points.length) return;
+    ctx.beginPath();
+    points.forEach((entry, idx) => {
+      const x = px(entry.step), y = py(entry[s.key]);
+      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = s.color; ctx.lineWidth = 1.6; ctx.shadowColor = s.color; ctx.shadowBlur = 6; ctx.stroke(); ctx.shadowBlur = 0;
+  });
+  state.mechanismEvents.forEach((event) => {
+    const x = px(event.step);
+    ctx.strokeStyle = "rgba(163,230,53,.25)"; ctx.setLineDash([2, 3]);
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.setLineDash([]);
+  });
+  const info = $("#mechanism-timeline-info");
+  if (info) info.textContent = `${history.length} Messpunkte · Step ${history[0].step}–${history[history.length - 1].step}`;
+}
+
+function renderMechanismMethod(data) {
+  const box = $("#mechanism-method-text");
+  if (!box || !data) return;
+  const method = state.mechanismMethod;
+  const rows = data.rows || [];
+  const out = rows.find((row) => row.id === "out") || rows[rows.length - 1];
+  const best = rows.reduce((a, b) => (b.probe_mae_mean != null && (a.probe_mae_mean == null || b.probe_mae_mean < a.probe_mae_mean) ? b : a), rows[0]);
+  const dimText = (data.best_by_dim || []).map((item) => `<b>${item.label}</b> aus ${esc(item.layer)} (MAE ${item.mae.toFixed(2)})`).join(" · ");
+  let html = "";
+  if (method === "linear") {
+    html = `Ein <b>Ridge-Probe</b> liest die Betti-Zahlen linear aus jeder Schicht (5-fold CV, ${data.n} Beispiele). Output: MAE <b>${(out?.probe_mae_mean ?? 0).toFixed(3)}</b>, Exact ${(100 * (out?.probe_exact ?? 0)).toFixed(0)}%. Beste Schicht: <b>${esc(best?.label || "–")}</b>. ${dimText}.`;
+  } else if (method === "knn") {
+    html = `<b>kNN-Probe</b>: ähnliche Aktivierungen sollen ähnliche Betti-Zahlen haben. Output kNN-MAE <b>${(out?.knn_mae ?? 0).toFixed(3)}</b> vs. linear ${(out?.probe_mae_mean ?? 0).toFixed(3)}. Ist kNN besser, ist die Information lokal/nichtlinear kodiert; ist linear besser, liegt sie als Richtung im Raum.`;
+  } else if (method === "cka") {
+    let hi = { value: -1, a: 0, b: 0 };
+    (data.cka || []).forEach((row, i) => row.forEach((value, j) => { if (i !== j && value > hi.value) hi = { value, a: i, b: j }; }));
+    const labels = data.layer_labels || [];
+    html = `<b>Lineare CKA</b> misst, wie ähnlich zwei Layer-Repräsentationen sind. Stärkste Ähnlichkeit: <b>${esc(labels[hi.a] || "?")} ↔ ${esc(labels[hi.b] || "?")}</b> (CKA ${hi.value.toFixed(2)}). Ein Sprung in der CKA-Matrix zeigt, wo das Netz eine neue Repräsentation aufbaut.`;
+  } else if (method === "dim") {
+    html = `<b>Effektive Dimension</b> (Participation Ratio) der besten Schicht <b>${esc(best?.label || "–")}</b>: <b>${(best?.effective_rank ?? 0).toFixed(2)}</b> von ${best?.shape?.[1] ?? "?"} Dimensionen. Niedrig = komprimiert; hoch = verteilt. Participation: ${(best?.participation ?? 0).toFixed(2)}.`;
+  } else if (method === "tda") {
+    const tda = state.analysis.data?.tda;
+    html = tda?.available
+      ? `<b>TDA (Vietoris–Rips)</b> auf der aktuellen Layer-Sonde: Betti <b>[${tda.betti.join(", ")}]</b> bei ε=${Number(tda.epsilon).toFixed(3)}. Wechsle im Layer-Labor Quelle/Layer, um die Topologie der Repräsentation über die Tiefe zu vergleichen.`
+      : `<b>TDA</b>: ${esc(tda?.reason || "noch keine Layer-Sonde berechnet")}. Auf glibc installiert run.py ripser automatisch; auf musl bleibt TDA deaktiviert.`;
+  } else {
+    const sal = state.analysis.data?.saliency;
+    html = sal
+      ? `<b>Saliency ∂ŷ/∂x</b> für b${sal.output_index}: maximale Punkt-Wichtigkeit <b>${sal.max_importance.toFixed(3)}</b>. Die Pfeile im Rückprojektions-Canvas zeigen, welche Input-Punkte die Vorhersage treiben.`
+      : `<b>Saliency</b>: Layer-Sonde oben ausführen; dort werden ∂ŷ/∂x und der Einfluss pro Punkt berechnet.`;
+  }
+  box.innerHTML = html;
+}
+
+function scheduleMechanismRefresh(force = false) {
+  if (!state.mechanismLive || state.activeTab !== "analysis" || state.mechanismLoading) return;
+  const now = performance.now();
+  if (!force && now - (state.mechanismLast || 0) < 4000) return;
+  refreshMechanism();
+}
+
+function bindMechanismControls() {
+  $("#mechanism-refresh")?.addEventListener("click", refreshMechanism);
+  $("#mechanism-methods")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-method]");
+    if (!btn) return;
+    state.mechanismMethod = btn.dataset.method;
+    $$("#mechanism-methods button").forEach((b) => b.classList.toggle("active", b === btn));
+    if (state.mechanism) renderMechanismMethod(state.mechanism);
+    if ((state.mechanismMethod === "tda" || state.mechanismMethod === "saliency") && !state.analysis.data) {
+      refreshAnalysis(true);
+    }
+  });
+  $("#mechanism-live")?.addEventListener("change", () => {
+    state.mechanismLive = $("#mechanism-live").checked;
+    if (state.mechanismLive) scheduleMechanismRefresh(true);
+  });
+  renderMechanismEvents();
+  renderMechanismTimeline();
 }
 
 function bindTabs() {
@@ -1206,22 +1487,46 @@ function renderTrainingDiagnosis(confusion) {
   }
 }
 
+function markPausedLocally() {
+  state.pauseRequested = true;
+  if (!state.snapshot) return;
+  state.snapshot = {
+    ...state.snapshot,
+    running: false,
+    status: "paused",
+    starting: false,
+    sps: 0,
+  };
+  renderStatus(state.snapshot);
+}
+
 /* --------------------------------------------------------------- controls */
 function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
     const running = state.snapshot?.running;
-    const startupBegan = performance.now();
-    if (!running) {
-      activateTab("train");
-      beginStartup("model", "Training wird vorbereitet …");
+    if (running) {
+      // Optimistic pause: the UI reacts before the server is allowed to finish
+      // its current model step. The final full snapshot follows shortly.
+      markPausedLocally();
+      try {
+        const res = await api("/api/session/pause", {});
+        if (res && res.type !== "ack") applySnapshot(res);
+      } catch (err) {
+        toast(err.message, true);
+      }
+      return;
     }
+    const startupBegan = performance.now();
+    state.pauseRequested = false;
+    activateTab("train");
+    beginStartup("model", "Training wird vorbereitet …");
     try {
-      const res = await api(running ? "/api/session/pause" : "/api/session/start", {});
+      const res = await api("/api/session/start", {});
       applySnapshot(res);
     } catch (err) {
       toast(err.message, true);
     } finally {
-      if (!running) finishStartup(startupBegan);
+      finishStartup(startupBegan);
     }
   });
 
@@ -1364,6 +1669,7 @@ function bindControls() {
   bindTabs();
   bindAnalysisControls();
   bindTestControls();
+  bindMechanismControls();
 
   $("#view-rotate").addEventListener("change", (ev) => {
     setViewerAutoRotate(ev.target.checked);
@@ -1512,6 +1818,13 @@ function applySnapshot(snapshot, opts = {}) {
   appendHistory(snapshot.history);
   if (snapshot.step > state.lastStep) state.lastStep = snapshot.step;
 
+  if (state.pauseRequested && snapshot.running) {
+    snapshot = { ...snapshot, running: false, status: "paused", starting: false, sps: 0 };
+  }
+  if (!snapshot.running && state.pauseRequested) {
+    state.pauseRequested = false;
+  }
+  if (snapshot.reset) state.pauseRequested = false;
   state.snapshot = snapshot;
   if (snapshot.backend) state.backend = snapshot.backend;
 
@@ -1581,6 +1894,9 @@ function applySnapshot(snapshot, opts = {}) {
     renderConfusion($("#confusion-grid"), snapshot.confusion);
     if (state.analysis.auto && !snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
       refreshAnalysis(false);
+    }
+    if (!snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
+      scheduleMechanismRefresh(false);
     }
   }
 }

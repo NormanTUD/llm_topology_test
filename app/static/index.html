@@ -391,6 +391,31 @@
         <div class="lab-canvas-wrap short"><canvas id="analysis-saliency"></canvas></div>
         <div class="hint-box" id="analysis-saliency-hint">Farbe = Einfluss der Punkte auf die gewählte Betti-Komponente; Pfeile = Gradientenrichtung.</div>
       </section>
+
+      <section class="panel mechanism-panel">
+        <div class="panel-head"><div><div class="eyebrow">MECHANIK</div><h2>Wie rechnet das Netz?</h2></div><div class="lab-actions"><label class="tool"><input id="mechanism-live" type="checkbox" checked /><span>Live</span></label><span id="mechanism-status" class="chip-soft">nicht berechnet</span><button id="mechanism-refresh" class="btn btn-ghost" type="button">Mechanik analysieren</button></div></div>
+        <div class="mechanism-body">
+          <div id="mechanism-insight" class="mechanism-insight">Lineare Probes, kNN, CKA und effektive Dimension zeigen, in welchem Layer die Betti-Information entsteht.</div>
+          <div class="segmented mechanism-methods" id="mechanism-methods">
+            <button type="button" data-method="linear" class="active">Linear-Probe</button>
+            <button type="button" data-method="knn">kNN-Probe</button>
+            <button type="button" data-method="cka">CKA</button>
+            <button type="button" data-method="dim">Dimension</button>
+            <button type="button" data-method="tda">TDA</button>
+            <button type="button" data-method="saliency">Saliency</button>
+          </div>
+          <div id="mechanism-method-text" class="mechanism-method-text">Wähle eine Methode, um die aktuelle Messung am Beispiel zu erklären.</div>
+          <div class="mechanism-grid">
+            <div class="lab-canvas-wrap short"><canvas id="mechanism-cka"></canvas></div>
+            <div id="mechanism-table" class="mechanism-table"><div class="empty-small">Noch nicht berechnet.</div></div>
+          </div>
+          <div id="mechanism-atlas" class="mechanism-atlas"></div>
+          <div class="mechanism-timeline-head"><span>PROBE-MAE ÜBER TRAINING</span><span id="mechanism-timeline-info">–</span></div>
+          <div class="lab-canvas-wrap short"><canvas id="mechanism-timeline"></canvas></div>
+          <div id="mechanism-events" class="mechanism-events"></div>
+          <div class="hint-box">Methoden: Ridge-Probes (Alain &amp; Bengio 2017), kNN-Probes, lineare CKA (Kornblith et al. 2019), effektive Dimension, TDA (Naitzat et al. 2020; Rieck et al. 2019). Probes werden per Kreuzvalidierung auf den Datensatz-Aktivierungen geschätzt.</div>
+        </div>
+      </section>
     </div>
   </section>
 

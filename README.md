@@ -121,6 +121,16 @@ python3 run.py --check
 - **TDA**: benötigt `ripser`; auf glibc wird es beim ersten Start automatisch
   über uv nachinstalliert. Auf Alpine/musl bleibt die TDA-Ansicht deaktiviert,
   der Rest der Analyse funktioniert.
+- **Mechanik-Labor**: Lineare Ridge-Probes, kNN-Probes, lineare CKA zwischen
+  Layern, effektive Dimension/Participation Ratio und Unit-Korrelationen
+  (Neuron Atlas). Eine Live-Timeline zeigt Probe-MAE über Training und markiert
+  Sprünge, wenn z. B. b₁ plötzlich linear lesbar wird oder die beste Schicht
+  wechselt. Die Methoden-Chips erklären die aktuelle Messung am Beispiel.
+  Grundlagen: Alain & Bengio 2017 (Probes), Kornblith et al. 2019 (CKA),
+  Naitzat et al. 2020 und Rieck et al. 2019 (TDA), Zaheer et al. 2017
+  (DeepSets). Für frühe Sprünge Steps/s drosseln.
+- **Sofortiges Pausieren**: Der Pause-Klick setzt die UI sofort auf pausiert;
+  der Server stoppt nach dem aktuellen Schritt am nächsten sicheren Punkt.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables
   NumPy-Autograd-Backend (identische Schnittstelle, z. B. auf Alpine/musl).
 

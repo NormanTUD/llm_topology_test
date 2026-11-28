@@ -157,6 +157,14 @@ def analysis(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/mechanism")
+def mechanism() -> dict:
+    try:
+        return session.analyze_mechanism()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/test/generate")
 async def generate_test(request: TestRequest) -> dict:
     try:
