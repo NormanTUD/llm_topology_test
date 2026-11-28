@@ -97,8 +97,9 @@ def index() -> FileResponse:
 
 
 @app.get("/favicon.ico")
-def favicon() -> JSONResponse:
-    return JSONResponse(status_code=204, content=None)
+def favicon() -> Response:
+    # 204 must not carry a body; h11 otherwise sees a Content-Length mismatch.
+    return Response(status_code=204)
 
 
 @app.get("/api/state")
