@@ -11,7 +11,9 @@ import numpy as np
 
 from .analysis import (
     ActivationModel,
+    _align_coords,
     _cka_matrix,
+    _circuits,
     _intrinsic,
     _knn_cv,
     _neuron_atlas,
@@ -702,6 +704,84 @@ class TrainingSession:
         return out
 
     # --------------------------------------------------------------- analysis
+    def model_summary(self) -> dict[str, Any]:
+        with self._lock:
+            if self.model is None:
+                raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
+            arch = dict(self.arch or {})
+            cfg = self.config.model_copy(deep=True)
+            arrays = self.model.export_arrays()
+            step = int(self.step)
+            params_total = int(getattr(self.model, "num_params", 0))
+        mode = str(arch.get("mode", cfg.net.encoder))
+        widths = [int(w) for w in arch.get("widths", [])]
+        rows: list[dict[str, Any]] = []
+        pos = 0
+        if mode == "deepsets":
+            enc = int(arch.get("encoder_width", cfg.net.encoder_width))
+            enc_act = str(arch.get("encoder_activation", cfg.net.activation))
+            for idx in range(2):
+                w = np.asarray(arrays[pos])
+                b = np.asarray(arrays[pos + 1])
+                pos += 2
+                rows.append({
+                    "id": f"enc{idx + 1}",
+                    "label": f"Encoder {idx + 1}" + (" · pro Punkt" if idx == 0 else " · pro Punkt"),
+                    "stage": "encoder",
+                    "input_dim": int(w.shape[0]),
+                    "output_dim": int(w.shape[1]),
+                    "activation": enc_act,
+                    "params": int(w.size + b.size),
+                    "weight_shape": [int(w.shape[0]), int(w.shape[1])],
+                    "weight_norm": float(np.linalg.norm(w)),
+                    "bias_norm": float(np.linalg.norm(b)),
+                    "max_abs_weight": float(np.max(np.abs(w))) if w.size else 0.0,
+                })
+            head_start = 2 * enc
+            head_widths = widths[1:]
+        else:
+            head_start = widths[0] if widths else cfg.input_dim
+            head_widths = widths[1:]
+        head_acts = [str(a) for a in arch.get("activations", [])]
+        for idx in range(len(head_widths) - 1):
+            w = np.asarray(arrays[pos])
+            b = np.asarray(arrays[pos + 1])
+            pos += 2
+            is_output = idx == len(head_widths) - 2
+            rows.append({
+                "id": "out" if is_output else f"head{idx}",
+                "label": "Betti-Output" if is_output else f"Head {idx + 1}",
+                "stage": "output" if is_output else "head",
+                "input_dim": int(w.shape[0]),
+                "output_dim": int(w.shape[1]),
+                "activation": "linear" if is_output else (head_acts[idx] if idx < len(head_acts) else cfg.net.activation),
+                "params": int(w.size + b.size),
+                "weight_shape": [int(w.shape[0]), int(w.shape[1])],
+                "weight_norm": float(np.linalg.norm(w)),
+                "bias_norm": float(np.linalg.norm(b)),
+                "max_abs_weight": float(np.max(np.abs(w))) if w.size else 0.0,
+            })
+        for row in rows:
+            row["param_share"] = float(row["params"] / params_total) if params_total else 0.0
+        return {
+            "ok": True,
+            "backend": BACKEND_NAME,
+            "mode": mode,
+            "encoder": cfg.net.encoder,
+            "encoder_width": int(arch.get("encoder_width", cfg.net.encoder_width)),
+            "n_points": int(arch.get("n_points", cfg.data.n_points)),
+            "input_dim": int(cfg.input_dim),
+            "output_dim": int(cfg.output_dim),
+            "activation": cfg.net.activation,
+            "layer_count": len(rows),
+            "rows": rows,
+            "total_params": params_total,
+            "optimizer": cfg.train.optimizer,
+            "lr": float(cfg.train.lr),
+            "weight_decay": float(cfg.train.weight_decay),
+            "step": step,
+        }
+
     def analyze(
         self,
         sample_index: int = 0,
@@ -913,18 +993,23 @@ class TrainingSession:
             labels.append(item["label"])
         cka = _cka_matrix(matrices)
         journey = []
-        for item, matrix in zip(entries, matrices):
+        previous_3d: np.ndarray | None = None
+        for layer_index, (item, matrix) in enumerate(zip(entries, matrices)):
             projection = _pca3(matrix)
+            coords_3d = np.asarray(projection["coords"], dtype=np.float64)[:, :3]
+            if previous_3d is not None:
+                coords_3d = _align_coords(previous_3d, coords_3d)
+            previous_3d = coords_3d
             journey.append(
                 {
                     "id": item["id"],
                     "label": item["label"],
                     "shape": [int(matrix.shape[0]), int(matrix.shape[1])],
-                    "coords": [
-                        [float(point[0]), float(point[1])]
-                        for point in projection["coords"]
-                    ],
-                    "explained": [float(v) for v in projection["explained"][:2]],
+                    "stage": stage_for(item),
+                    "layer_index": int(layer_index),
+                    "coords": coords_3d[:, :2].tolist(),
+                    "coords3": coords_3d.tolist(),
+                    "explained": [float(v) for v in projection["explained"][:3]],
                 }
             )
         best_by_dim = []
@@ -940,10 +1025,37 @@ class TrainingSession:
                 best_by_dim.append(
                     {"dim": dim, "label": dim_names[dim], "layer": best[1]["label"], "mae": best[0]}
                 )
+        threshold = 0.30
+
+        def first_separable(dim: int | None = None) -> dict[str, Any] | None:
+            for candidate in rows:
+                if dim is None:
+                    value = candidate.get("probe_mae_mean")
+                else:
+                    values = candidate.get("probe_mae") or []
+                    value = values[dim] if dim < len(values) else None
+                if value is not None and float(value) <= threshold:
+                    return {
+                        "id": candidate["id"],
+                        "label": candidate["label"],
+                        "layer_index": candidate.get("layer_index"),
+                        "mae": float(value),
+                    }
+            return None
+
+        separable_from = {
+            "threshold": threshold,
+            "overall": first_separable(),
+            "dims": [
+                {"dim": dim, "label": dim_names[dim], **(first_separable(dim) or {})}
+                for dim in range(3)
+            ],
+        }
         with_mae = [row for row in rows if row.get("probe_mae_mean") is not None]
         best_row = min(with_mae, key=lambda row: row["probe_mae_mean"]) if with_mae else rows[-1]
         best_index = rows.index(best_row)
         atlas = _neuron_atlas(matrices[best_index], targets)
+        circuits = _circuits(model, entries, matrices, targets)
         target_means = np.mean(targets, axis=0).tolist()
         output_row = next((row for row in rows if row["id"] == "out"), rows[-1])
         if predictions:
@@ -989,6 +1101,8 @@ class TrainingSession:
             "phase": phase,
             "insight": insight,
             "atlas": atlas,
+            "circuits": circuits,
+            "separable_from": separable_from,
             "targets": targets.tolist(),
             "compositions": compositions,
             "predictions": predictions,

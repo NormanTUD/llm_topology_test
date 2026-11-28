@@ -212,12 +212,18 @@ const state = {
     saliencyOrbit: { yaw: 0.7, pitch: -0.35, zoom: 1 },
     epsilon: null, sample: 0, source: "examples", layer: null,
     maxdim: 1, output: 1, auto: true,
-    colorMode: localStorage.getItem("topolab-color-mode") || "structure",
+    subtab: "overview", method: "linear",
+    colorMode: localStorage.getItem("topolab-color-mode-v2") || "b1",
     tdaView: "barcode", errorMode: "errors", errorFilter: null,
     requestId: 0, requestKey: null, lastKey: null, controller: null,
     pcaScreen: [], probeScreen: [], lastMechanismStep: null,
     pca3dDirty: true, saliencyDirty: true,
   },
+  flight: {
+    playing: false, t: 0, speed: 1.2, last: 0, lastUi: 0,
+    orbit: { yaw: 0.7, pitch: -0.35, zoom: 1 },
+  },
+  circuit: { dim: 1, reveal: 1, playing: false, last: 0 },
   test: { data: null },
   mechanism: null,
   mechanismLoading: false,
@@ -285,14 +291,16 @@ function typeLabel(kind) {
 }
 
 const BETTI_RAMP = ["#155e75", "#22d3ee", "#a78bfa", "#f472b6", "#fbbf24"];
+const B0_RAMP = ["#155e75", "#22d3ee", "#60a5fa", "#a78bfa", "#e879f9"];
 const B2_RAMP = ["#164e63", "#22d3ee", "#34d399", "#fbbf24", "#fb7185"];
+const MARGIN_RAMP = ["#fb7185", "#fbbf24", "#a3e635"];
 const ERROR_RAMP = ["#34d399", "#fbbf24", "#fb7185", "#be123c"];
 const SALIENCY_RAMP = ["#312e81", "#22d3ee", "#a3e635", "#fbbf24", "#fb7185"];
 const COMPLEXITY_RAMP = ["#22d3ee", "#60a5fa", "#a78bfa", "#e879f9", "#fb923c"];
 const LAYER_RAMP = ["#22d3ee", "#60a5fa", "#a78bfa", "#e879f9", "#f472b6", "#fb923c"];
 const COLOR_MODE_LABELS = {
-  structure: "Struktur", b1: "Betti b₁", b2: "Betti b₂", error: "Fehler",
-  saliency: "Saliency / Output", complexity: "Komplexität", layer: "Layer-Tiefe",
+  structure: "Struktur", b0: "Betti b₀", b1: "Betti b₁", b2: "Betti b₂", error: "Fehler",
+  margin: "Margin", saliency: "Saliency / Output", complexity: "Komplexität", layer: "Layer-Tiefe",
 };
 
 function hexRgb(hex) {
@@ -340,6 +348,13 @@ function errorColor(target, pred) {
   if (diff === 2) return ERROR_RAMP[2];
   return ERROR_RAMP[3];
 }
+function marginColorFor(target, pred) {
+  if (!Array.isArray(pred) || !Array.isArray(target)) return "#64748b";
+  const margins = target.map((value, dim) => Math.abs(Number(pred[dim] || 0) - Math.round(Number(pred[dim] || 0))));
+  const margin = margins.reduce((sum, value) => sum + value, 0) / Math.max(1, margins.length);
+  return rampColor(MARGIN_RAMP, clamp(margin / 0.5, 0, 1));
+}
+
 function structureKindSet(...sources) {
   const kinds = new Set();
   for (const source of sources) {
@@ -361,9 +376,11 @@ function analysisColor(data, idx, mode) {
     const comp = exampleComposition(data, idx);
     return comp ? structureColor(comp) : rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
   }
+  if (mode === "b0") return rampColor(B0_RAMP, targetValue(data, idx, 0) / 5);
   if (mode === "b1") return rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
   if (mode === "b2") return rampColor(B2_RAMP, targetValue(data, idx, 2) / 5);
   if (mode === "error") return errorColor((data.example_targets || data.targets)?.[idx], (data.example_preds || data.predictions)?.[idx]);
+  if (mode === "margin") return marginColorFor((data.example_targets || data.targets)?.[idx], (data.example_preds || data.predictions)?.[idx]);
   if (mode === "saliency") {
     if (data.source !== "points" && Array.isArray(data.example_preds)) {
       const out = data.saliency?.output_index ?? state.analysis.output ?? 1;
@@ -392,9 +409,11 @@ function mechanismColor(data, idx, mode) {
     const comp = data.compositions?.[idx];
     return comp ? structureColor(comp) : rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
   }
+  if (mode === "b0") return rampColor(B0_RAMP, targetValue(data, idx, 0) / 5);
   if (mode === "b1") return rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
   if (mode === "b2") return rampColor(B2_RAMP, targetValue(data, idx, 2) / 5);
   if (mode === "error") return errorColor(data.targets?.[idx], data.predictions?.[idx]);
+  if (mode === "margin") return marginColorFor(data.targets?.[idx], data.predictions?.[idx]);
   if (mode === "saliency") {
     const out = state.analysis.output ?? 1;
     const vals = (data.predictions || data.targets || []).map((row) => Number(row?.[out]) || 0);
@@ -414,10 +433,10 @@ function journeyColor(data, entry, idx, mode, entryIndex) {
   }
   return mechanismColor(data, idx, mode);
 }
-function renderAnalysisColorLegend(data, scope = "analysis") {
-  const el = $("#analysis-color-legend");
+function renderAnalysisColorLegend(data, scope = "analysis", selector = "#analysis-color-legend", modeOverride = null) {
+  const el = $(selector);
   if (!el) return;
-  const mode = state.analysis.colorMode;
+  const mode = modeOverride || state.analysis.colorMode;
   const title = `<span class="color-legend-title">FARBCODE · ${esc(COLOR_MODE_LABELS[mode] || mode)}</span>`;
   if (mode === "structure") {
     const comps = scope === "mechanism"
@@ -430,12 +449,13 @@ function renderAnalysisColorLegend(data, scope = "analysis") {
       `<span class="micro">Mehrere Instanzen werden gemischt.</span>`;
     return;
   }
-  if (mode === "b1" || mode === "b2") {
-    const dim = mode === "b1" ? 1 : 2;
+  if (mode === "b0" || mode === "b1" || mode === "b2") {
+    const dim = mode === "b0" ? 0 : mode === "b1" ? 1 : 2;
     const values = scope === "mechanism" ? (data?.targets || []) : (data?.example_targets || []);
     const max = Math.max(1, ...values.map((row) => Number(row?.[dim]) || 0));
-    const ramp = mode === "b1" ? BETTI_RAMP : B2_RAMP;
-    el.innerHTML = title + `<div class="color-scale"><span>0</span><div class="bar" style="background:${gradientCss(ramp)}"></div><span>${max}</span></div><span class="micro">Ziel-Betti ${mode === "b1" ? "b₁ (Löcher)" : "b₂ (Hohlräume)"}; mehr = wärmer.</span>`;
+    const ramp = mode === "b0" ? B0_RAMP : mode === "b1" ? BETTI_RAMP : B2_RAMP;
+    const names = { b0: "b₀ (Komponenten)", b1: "b₁ (Löcher)", b2: "b₂ (Hohlräume)" };
+    el.innerHTML = title + `<div class="color-scale"><span>0</span><div class="bar" style="background:${gradientCss(ramp)}"></div><span>${max}</span></div><span class="micro">Ziel-${names[mode]}; mehr = wärmer.</span>`;
     return;
   }
   if (mode === "error") {
@@ -445,6 +465,10 @@ function renderAnalysisColorLegend(data, scope = "analysis") {
       `<span class="color-swatch" style="color:${ERROR_RAMP[2]}"><i style="background:${ERROR_RAMP[2]}"></i>±2</span>` +
       `<span class="color-swatch" style="color:${ERROR_RAMP[3]}"><i style="background:${ERROR_RAMP[3]}"></i>≥3</span>` +
       `<span class="color-swatch" style="color:#64748b"><i style="background:#64748b"></i>keine Pred</span>`;
+    return;
+  }
+  if (mode === "margin") {
+    el.innerHTML = title + `<div class="color-scale"><span>unsicher</span><div class="bar" style="background:${gradientCss(MARGIN_RAMP)}"></div><span>sicher</span></div><span class="micro">Abstand der rohen Vorhersage zur nächsten ganzen Betti-Zahl, gemittelt über b₀/b₁/b₂.</span>`;
     return;
   }
   if (mode === "saliency") {
@@ -917,6 +941,7 @@ function activateTab(name) {
     renderConfusion($("#confusion-grid"), state.snapshot?.confusion);
     renderAnalysisOverview();
     renderErrorExplorer();
+    activateAnalysisTab(state.analysis.subtab || "overview");
     if (!datasetCount) {
       setAnalysisStatus("Trainingsbuffer leer");
       const empty = $("#analysis-empty");
@@ -1023,6 +1048,10 @@ function renderMechanism(data) {
     }).join("");
   }
   renderAnalysisOverview();
+  renderMethodCharts(data);
+  renderFlightProgress(data);
+  if (state.activeTab === "analysis" && state.analysis.subtab === "flight") drawFlight();
+  if (state.activeTab === "analysis" && state.analysis.subtab === "circuit") drawCircuit();
 }
 
 function recordMechanism(data) {
@@ -1163,6 +1192,14 @@ function renderMechanismTimeline() {
     ctx.strokeStyle = "rgba(163,230,53,.25)"; ctx.setLineDash([2, 3]);
     ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.setLineDash([]);
   });
+  ctx.fillStyle = "rgba(148,163,184,.65)";
+  ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("Step →", w - padR - 32, h - 4);
+  ctx.save();
+  ctx.translate(8, padT + 44);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("MAE ↓", 0, 0);
+  ctx.restore();
   const info = $("#mechanism-timeline-info");
   if (info) info.textContent = `${history.length} Messpunkte · Step ${history[0].step}–${history[history.length - 1].step}`;
 }
@@ -1218,9 +1255,7 @@ function bindMechanismControls() {
   $("#mechanism-methods")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-method]");
     if (!btn) return;
-    state.mechanismMethod = btn.dataset.method;
-    $$("#mechanism-methods button").forEach((b) => b.classList.toggle("active", b === btn));
-    if (state.mechanism) renderMechanismMethod(state.mechanism);
+    activateMechanismMethod(btn.dataset.method);
     if ((state.mechanismMethod === "tda" || state.mechanismMethod === "saliency") && !state.analysis.data) {
       refreshAnalysis(true);
     }
@@ -1459,6 +1494,8 @@ function renderAnalysis(data) {
   if (empty) empty.classList.add("hidden");
   const layer = (data.layer_catalog || []).find((item) => item.id === data.layer_id);
   $("#analysis-layer-title").textContent = layer ? layer.label : "PCA der Aktivierungen";
+  const layerChip = $("#analysis-layer-chip");
+  if (layerChip && layer) layerChip.textContent = `${layer.shape.join("×")}${layer.activation ? ` · ${ACT_LABELS[layer.activation] || layer.activation}` : ""}`;
   const sampleMeta = $("#analysis-sample-meta");
   if (sampleMeta) {
     const sample = data.sample || {};
@@ -1486,7 +1523,12 @@ function renderAnalysis(data) {
   $("#analysis-tda-status").textContent = tda.available ? `H0–H${tda.maxdim}` : "TDA aus";
   const betti = tda.available ? tda.betti : null;
   $("#analysis-betti").innerHTML = [0, 1, 2].map((dim) => `<div class="bcell"><span>b${dim}</span><b>${betti ? betti[dim] : "–"}</b></div>`).join("");
-  $("#analysis-stats").textContent = `μ=${data.stats.mean.toFixed(3)} · σ=${data.stats.std.toFixed(3)} · ‖A‖=${data.stats.norm.toFixed(2)} · ${tda.available ? `ε=${Number(tda.epsilon).toFixed(4)}` : (tda.reason || "ripser fehlt")}`;
+  const statsText = `μ=${data.stats.mean.toFixed(3)} · σ=${data.stats.std.toFixed(3)} · ‖A‖=${data.stats.norm.toFixed(2)} · ${tda.available ? `ε=${Number(tda.epsilon).toFixed(4)}` : (tda.reason || "ripser fehlt")}`;
+  $("#analysis-stats").textContent = statsText;
+  const layerStats = $("#analysis-layer-stats");
+  if (layerStats) layerStats.textContent = `Shape ${data.stats.shape.join("×")} · μ ${data.stats.mean.toFixed(3)} · σ ${data.stats.std.toFixed(3)} · ‖A‖ ${data.stats.norm.toFixed(2)}`;
+  const contextStatus = $("#context-status");
+  if (contextStatus) contextStatus.textContent = `Schritt ${data.step} · ${data.layer_id} · ${data.source === "points" ? "Punkte" : "Beispiele"}`;
 }
 
 function bindOrbitCanvas(canvas, orbit) {
@@ -1543,9 +1585,14 @@ function drawAnalysisPCA3D(data) {
   ctx.strokeStyle = "rgba(34,211,238,0.1)";
   ctx.lineWidth = 1;
   const origin = projectOrbit([0, 0, 0], orbit, w, h);
-  [[1, 0, 0], [0, 1, 0], [0, 0, 1]].forEach((axis) => {
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]].forEach((axis, axisIndex) => {
     const end = projectOrbit(axis, orbit, w, h);
     ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(end[0], end[1]); ctx.stroke();
+    const label = ["PC1", "PC2", "PC3"][axisIndex];
+    const labelPos = projectOrbit(axis.map((value) => value * 1.08), orbit, w, h);
+    ctx.fillStyle = "rgba(226,240,255,.72)";
+    ctx.font = "9px ui-monospace, monospace";
+    ctx.fillText(label, labelPos[0] + 3, labelPos[1] - 3);
   });
   const pts = normalized.map((p, idx) => {
     const q = projectOrbit(p, orbit, w, h);
@@ -1593,8 +1640,16 @@ function renderMechanismJourney(data) {
       ctx.drawImage(sprite, sx(p[0]) - 3, sy(p[1]) - 3, 6, 6);
     });
     ctx.restore();
+    ctx.fillStyle = "rgba(148,163,184,.55)";
+    ctx.font = "6px ui-monospace, monospace";
+    ctx.fillText("PC1", w - 20, h - 3);
+    ctx.save();
+    ctx.translate(3, 24);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText("PC2", 0, 0);
+    ctx.restore();
   });
-  renderAnalysisColorLegend(data, "mechanism");
+  renderAnalysisColorLegend(data, "mechanism", "#flight-color-legend", state.analysis.colorMode);
   $$("#mechanism-journey .journey-card").forEach((card) => card.addEventListener("click", () => {
     state.analysis.source = "examples";
     state.analysis.layer = card.dataset.layer;
@@ -1685,6 +1740,14 @@ function renderAnalysisBarcode(data) {
     ctx.lineWidth = Math.max(1.2, Math.min(4, rowH * 0.55));
     ctx.beginPath(); ctx.moveTo(birth, y); ctx.lineTo(Math.max(birth + 1, death), y); ctx.stroke();
   });
+  ctx.fillStyle = "rgba(148,163,184,.65)";
+  ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("ε →", w - padR - 18, h - 5);
+  ctx.save();
+  ctx.translate(7, padT + 30);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("Intervall →", 0, 0);
+  ctx.restore();
   ctx.restore();
 }
 
@@ -1706,6 +1769,16 @@ function renderAnalysisSaliency(data) {
   const projected = points.map((p, idx) => ({ p: project(p[0], p[1], p[2]), idx }));
   projected.sort((a, b) => a.p[2] - b.p[2]);
   ctx.save();
+  const axisOrigin = project(0, 0, 0);
+  [[[1, 0, 0], "X"], [[0, 1, 0], "Y"], [[0, 0, 1], "Z"]].forEach(([axis, label]) => {
+    const end = project(axis[0] * 0.8, axis[1] * 0.8, axis[2] * 0.8);
+    ctx.strokeStyle = "rgba(34,211,238,.22)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(axisOrigin[0], axisOrigin[1]); ctx.lineTo(end[0], end[1]); ctx.stroke();
+    ctx.fillStyle = "rgba(226,240,255,.7)";
+    ctx.font = "9px ui-monospace, monospace";
+    ctx.fillText(label, end[0] + 3, end[1] - 3);
+  });
   ctx.globalCompositeOperation = "lighter";
   projected.forEach(({ p, idx }) => {
     const t = clamp(importance[idx] / maxImp, 0, 1);
@@ -1723,6 +1796,14 @@ function renderAnalysisSaliency(data) {
     ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
   });
   ctx.restore();
+  renderAnalysisSaliencyLegend(data);
+}
+
+function renderAnalysisSaliencyLegend(data) {
+  const el = $("#analysis-saliency-legend");
+  if (!el) return;
+  const out = ["b₀", "b₁", "b₂"][data?.saliency?.output_index ?? state.analysis.output ?? 1] || "bₖ";
+  el.innerHTML = `<span class="color-legend-title">SALIENCY · ${out}</span><div class="color-scale"><span>niedrig</span><div class="bar" style="background:${gradientCss(SALIENCY_RAMP)}"></div><span>hoch</span></div><span class="micro">∂ŷ/∂x pro Input-Punkt; Pfeile zeigen die Gradientenrichtung.</span>`;
 }
 
 function renderAnalysisFormulas(data) {
@@ -1750,14 +1831,156 @@ const ANALYSIS_PHASES = {
   solved: { label: "Gelöst", tone: "lime", hint: "Der Buffer ist weitgehend korrekt." },
 };
 
-function scrollAnalysisSection(id) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-  el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-  $$("#analysis-subnav button").forEach((button) => {
-    button.classList.toggle("active", button.dataset.scroll === id);
+const ANALYSIS_TABS = ["overview", "layer", "flight", "probe", "mechanics", "circuit", "errors"];
+const ANALYSIS_SECTION_TO_TAB = {
+  "analysis-overview": "overview",
+  "analysis-landscape": "layer",
+  "analysis-focus": "probe",
+  "analysis-flight": "flight",
+  "analysis-errors": "errors",
+  "analysis-mechanics": "mechanics",
+  "analysis-circuit": "circuit",
+};
+
+function activateAnalysisTab(name, { method = null } = {}) {
+  if (!ANALYSIS_TABS.includes(name)) return;
+  state.analysis.subtab = name;
+  $$("#analysis-subnav button[data-analysis-tab]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.analysisTab === name);
   });
+  $$(".analysis-tabpanel").forEach((panel) => {
+    panel.classList.toggle("active", panel.dataset.analysisPanel === name);
+  });
+  if (name === "layer") {
+    renderLandscape(state.mechanism);
+    if (state.mechanism) {
+      renderMechanismJourney(state.mechanism);
+      renderMechanismTimeline();
+    }
+  } else if (name === "flight") {
+    if (state.mechanism?.journey?.length) {
+      state.flight.t = clamp(state.flight.t, 0, 1);
+      state.flight.playing = true;
+      state.flight.last = performance.now();
+    }
+    drawFlight();
+  } else if (name === "probe") {
+    state.analysis.pca3dDirty = true;
+    if (state.analysis.data) renderAnalysisPCA(state.analysis.data);
+  } else if (name === "mechanics") {
+    if (method) activateMechanismMethod(method);
+    else if (state.mechanism) {
+      renderMechanismMethod(state.mechanism);
+      renderMethodCharts(state.mechanism);
+    }
+    if (state.analysis.data && state.analysis.method === "tda") renderAnalysisTDA(state.analysis.data);
+    if (state.analysis.data && state.analysis.method === "saliency") renderAnalysisSaliency(state.analysis.data);
+  } else if (name === "circuit") {
+    drawCircuit();
+  }
+}
+
+function scrollAnalysisSection(id) {
+  if (id === "analysis-topology") {
+    activateAnalysisTab("mechanics", { method: "tda" });
+    return;
+  }
+  activateAnalysisTab(ANALYSIS_SECTION_TO_TAB[id] || "overview");
+}
+
+function setAnalysisColorMode(mode, { persist = true } = {}) {
+  state.analysis.colorMode = mode;
+  if (persist) localStorage.setItem("topolab-color-mode-v2", mode);
+  const main = $("#analysis-color-mode");
+  if (main) main.value = mode;
+  const flight = $("#flight-color-mode");
+  if (flight) flight.value = mode;
+  renderAnalysisColorLegend(state.analysis.data, "analysis");
+  renderAnalysisColorLegend(state.mechanism, "mechanism", "#flight-color-legend", mode);
+  if (state.analysis.data) {
+    renderAnalysisPCA(state.analysis.data);
+    renderAnalysisColorLegend(state.analysis.data, "analysis");
+  }
+  if (state.mechanism) {
+    renderMechanismJourney(state.mechanism);
+    drawFlight();
+  }
+}
+
+function activateMechanismMethod(method) {
+  state.analysis.method = method;
+  state.mechanismMethod = method;
+  $$("#mechanism-methods button[data-method]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.method === method);
+  });
+  $$(".method-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.dataset.methodPanel === method);
+  });
+  if (state.mechanism) {
+    renderMechanismMethod(state.mechanism);
+    renderMethodCharts(state.mechanism);
+  }
+  if (method === "tda" && state.analysis.data) renderAnalysisTDA(state.analysis.data);
+  if (method === "saliency" && state.analysis.data) {
+    state.analysis.saliencyDirty = true;
+    renderAnalysisSaliency(state.analysis.data);
+    state.analysis.saliencyDirty = false;
+  }
+}
+
+function bindAnalysisTooltips() {
+  const tab = $("#tab-analysis");
+  const tip = $("#analysis-tooltip");
+  if (!tab || !tip) return;
+  let current = null;
+  const hide = () => {
+    current = null;
+    tip.classList.add("hidden");
+  };
+  const show = (event, target) => {
+    const text = target?.getAttribute?.("data-help");
+    if (!text) { hide(); return; }
+    if (current === target && !tip.classList.contains("hidden")) {
+      positionTooltip(event);
+      return;
+    }
+    current = target;
+    tip.textContent = text;
+    tip.classList.remove("hidden");
+    positionTooltip(event);
+  };
+  const positionTooltip = (event) => {
+    if (!event) return;
+    const margin = 14;
+    const rect = tip.getBoundingClientRect();
+    let x = event.clientX + margin;
+    let y = event.clientY + margin;
+    if (x + rect.width > window.innerWidth - 8) x = event.clientX - rect.width - margin;
+    if (y + rect.height > window.innerHeight - 8) y = event.clientY - rect.height - margin;
+    tip.style.left = `${Math.max(8, x)}px`;
+    tip.style.top = `${Math.max(8, y)}px`;
+  };
+  tab.addEventListener("pointerover", (event) => {
+    const target = event.target.closest?.("[data-help]");
+    if (target) show(event, target);
+  });
+  tab.addEventListener("pointermove", (event) => {
+    if (!current) return;
+    const target = event.target.closest?.("[data-help]");
+    if (target !== current) { show(event, target); return; }
+    positionTooltip(event);
+  });
+  tab.addEventListener("pointerout", (event) => {
+    if (!current) return;
+    if (!event.relatedTarget || !current.contains(event.relatedTarget)) hide();
+  });
+  tab.addEventListener("focusin", (event) => {
+    const target = event.target.closest?.("[data-help]");
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    show({ clientX: rect.left + 12, clientY: rect.bottom + 8 }, target);
+  });
+  tab.addEventListener("focusout", hide);
 }
 
 function datasetDiagnostics() {
@@ -2030,6 +2253,14 @@ function drawProbeCurve(data) {
     ctx.fillText(label.slice(0, 14), 0, 0);
     ctx.restore();
   });
+  ctx.fillStyle = "rgba(148,163,184,.65)";
+  ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("Layer →", w - right - 34, h - 4);
+  ctx.save();
+  ctx.translate(8, top + 58);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("CV-MAE ↓", 0, 0);
+  ctx.restore();
 }
 
 function renderAnalysisTDA(data) {
@@ -2135,33 +2366,382 @@ function renderErrorExplorer() {
   });
 }
 
-function bindAnalysisCockpit() {
-  const sections = ["analysis-overview", "analysis-landscape", "analysis-focus", "analysis-errors", "analysis-mechanics"];
-  let spyFrame = 0;
-  const spy = () => {
-    spyFrame = 0;
-    if (state.activeTab !== "analysis") return;
-    let active = sections[0];
-    for (const id of sections) {
-      const el = document.getElementById(id);
-      if (el && el.getBoundingClientRect().top <= 180) active = id;
+
+/* ----------------------------------------------------- flight / circuit */
+function flightFrames() {
+  return state.mechanism?.journey || [];
+}
+
+function flightColor(mech, idx, mode, layerIndex) {
+  if (mode === "layer") {
+    const n = Math.max(1, (mech?.journey || []).length - 1);
+    return rampColor(LAYER_RAMP, n ? layerIndex / n : 0.5);
+  }
+  return mechanismColor(mech, idx, mode);
+}
+
+function flightPositions(frames, t) {
+  const n = frames.length;
+  if (!n) return { coords: [], index: 0, next: 0, frac: 0 };
+  if (n === 1) return { coords: frames[0].coords3 || [], index: 0, next: 0, frac: 0 };
+  const pos = clamp(t, 0, 1) * (n - 1);
+  const index = Math.min(n - 2, Math.floor(pos));
+  const raw = pos - index;
+  const frac = raw * raw * (3 - 2 * raw);
+  const a = frames[index].coords3 || [];
+  const b = frames[index + 1].coords3 || [];
+  const coords = a.map((point, idx) => {
+    const nextPoint = b[idx] || point;
+    return [
+      point[0] + (nextPoint[0] - point[0]) * frac,
+      point[1] + (nextPoint[1] - point[1]) * frac,
+      point[2] + (nextPoint[2] - point[2]) * frac,
+    ];
+  });
+  return { coords, index, next: index + 1, frac };
+}
+
+function drawFlight() {
+  const canvas = $("#flight-canvas");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const mech = state.mechanism;
+  const frames = flightFrames();
+  const empty = $("#flight-empty");
+  if (!frames.length) {
+    if (empty) empty.classList.remove("hidden");
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+  const pos = flightPositions(frames, state.flight.t);
+  const all = frames.flatMap((frame) => frame.coords3 || []);
+  const radius = Math.max(1e-6, ...all.map((point) => Math.max(Math.abs(point[0]), Math.abs(point[1]), Math.abs(point[2]))));
+  const normalized = pos.coords.map((point) => [point[0] / radius, point[1] / radius, point[2] / radius]);
+  const orbit = state.flight.orbit;
+  const origin = projectOrbit([0, 0, 0], orbit, w, h);
+  ctx.save();
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]].forEach((axis, axisIndex) => {
+    const end = projectOrbit(axis, orbit, w, h);
+    ctx.strokeStyle = "rgba(34,211,238,.12)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(end[0], end[1]); ctx.stroke();
+    const label = ["PC1", "PC2", "PC3"][axisIndex];
+    const labelPos = projectOrbit(axis.map((value) => value * 1.08), orbit, w, h);
+    ctx.fillStyle = "rgba(226,240,255,.72)";
+    ctx.font = "9px ui-monospace, monospace";
+    ctx.fillText(label, labelPos[0] + 3, labelPos[1] - 3);
+  });
+  const pts = normalized.map((point, idx) => {
+    const q = projectOrbit(point, orbit, w, h);
+    return { x: q[0], y: q[1], z: q[2], persp: q[3], idx };
+  }).sort((a, b) => a.z - b.z);
+  ctx.globalCompositeOperation = "lighter";
+  for (const point of pts) {
+    const color = flightColor(mech, point.idx, state.analysis.colorMode, pos.index);
+    const sprite = pointSprite(color);
+    const r = Math.max(1.4, Math.min(w, h) * 0.008 * point.persp * 2.2);
+    ctx.globalAlpha = clamp(0.35 + 0.65 * (1 - (point.z + 1.4) / 2.8), 0.2, 1);
+    ctx.drawImage(sprite, point.x - r, point.y - r, r * 2, r * 2);
+  }
+  ctx.restore();
+  const now = performance.now();
+  if (!state.flight.lastUi || now - state.flight.lastUi > 70) {
+    state.flight.lastUi = now;
+    updateFlightUI(mech, frames, pos);
+  }
+}
+
+function renderFlightProgress(mech) {
+  const wrap = $("#flight-progress");
+  if (!wrap) return;
+  const frames = mech?.journey || [];
+  if (!frames.length) {
+    wrap.innerHTML = `<span class="empty-small">Keine Layer-Frames.</span>`;
+    return;
+  }
+  const sep = mech?.separable_from?.overall;
+  wrap.innerHTML = frames.map((frame, index) => {
+    const active = sep && (frame.id === sep.id || frame.label === sep.label);
+    return `<button type="button" class="flight-layer-chip ${active ? "separable" : ""}" data-flight-layer="${index}" data-help="${esc(frame.label)} · PCA ${Math.round(100 * (frame.explained?.[0] || 0))}% · Klick springt zu diesem Layer."><b>${index + 1}</b><span>${esc(frame.label.replace(/Head /, "H").replace(/Encoder /, "E").replace(/ · (pre|post)/, ""))}</span></button>`;
+  }).join("") + (sep ? `<span class="flight-sep-note">Trennbar ab ${esc(sep.label)} · MAE ${Number(sep.mae).toFixed(2)}</span>` : "");
+}
+
+function updateFlightUI(mech, frames, pos) {
+  const row = mech?.rows?.[Math.round((pos.index + pos.frac))] || mech?.rows?.[pos.index];
+  const current = frames[Math.round(pos.index + pos.frac)] || frames[pos.index];
+  const layer = $("#flight-layer");
+  if (layer) layer.textContent = current ? `${current.label} · ${current.shape.join("×")}` : "Layer –";
+  const metrics = $("#flight-metrics");
+  if (metrics) {
+    const values = row?.probe_mae || [];
+    metrics.innerHTML = `<div><span>b₀ MAE</span><b>${values[0] == null ? "–" : Number(values[0]).toFixed(2)}</b></div><div><span>b₁ MAE</span><b>${values[1] == null ? "–" : Number(values[1]).toFixed(2)}</b></div><div><span>b₂ MAE</span><b>${values[2] == null ? "–" : Number(values[2]).toFixed(2)}</b></div><div><span>Exact</span><b>${row?.probe_exact == null ? "–" : `${Math.round(100 * row.probe_exact)}%`}</b></div>`;
+  }
+  const sep = $("#flight-separable");
+  if (sep) {
+    const from = mech?.separable_from?.overall;
+    sep.innerHTML = from ? `<b>Trennbar ab ${esc(from.label)}</b><span>Lineare Probe ≤ ${Number(mech.separable_from.threshold).toFixed(2)} · MAE ${Number(from.mae).toFixed(2)}</span>` : `<b>Noch nicht linear trennbar</b><span>Kein Layer unter MAE ${Number(mech?.separable_from?.threshold || 0.3).toFixed(2)}.</span>`;
+  }
+  const scrubber = $("#flight-scrubber");
+  if (scrubber && document.activeElement !== scrubber) scrubber.value = String(state.flight.t);
+  const status = $("#flight-status");
+  if (status) status.textContent = `${frames.length} Layer · ${mech.quality || "auto"} · ${mech.n} Beispiele`;
+  $$("#flight-progress .flight-layer-chip").forEach((button) => {
+    button.classList.toggle("active", Number(button.dataset.flightLayer) === Math.round(pos.index + pos.frac));
+  });
+  const play = $("#flight-play");
+  if (play) play.textContent = state.flight.playing ? "Pause" : (state.flight.t >= 0.999 ? "Nochmal" : "Play");
+}
+
+function renderCircuit() {
+  const mech = state.mechanism;
+  const dim = String(state.circuit.dim);
+  const data = mech?.circuits?.dimensions?.[dim];
+  const canvas = $("#circuit-canvas");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const empty = $("#circuit-empty");
+  if (!data?.nodes?.length) {
+    if (empty) empty.classList.remove("hidden");
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+  const layers = data.layers || [];
+  const left = 70, right = 26, top = 30, bottom = 40;
+  const plotW = w - left - right, plotH = h - top - bottom;
+  const xFor = (index) => left + (layers.length <= 1 ? plotW / 2 : (index / (layers.length - 1)) * plotW);
+  const nodesByLayer = {};
+  data.nodes.forEach((node) => { (nodesByLayer[node.layer_index] ||= []).push(node); });
+  Object.values(nodesByLayer).forEach((nodes) => nodes.sort((a, b) => a.unit - b.unit));
+  const nodePos = {};
+  data.nodes.forEach((node) => {
+    const layerNodes = nodesByLayer[node.layer_index] || [];
+    const pos = layerNodes.indexOf(node);
+    const y = top + ((pos + 1) / (layerNodes.length + 1)) * plotH;
+    nodePos[node.id] = { x: xFor(node.layer_index), y };
+  });
+  const reveal = clamp(state.circuit.reveal, 0, layers.length);
+  ctx.save();
+  ctx.strokeStyle = "rgba(148,163,184,.12)";
+  layers.forEach((layer, index) => {
+    if (index > reveal + 0.01) return;
+    const x = xFor(index);
+    ctx.beginPath(); ctx.moveTo(x, top - 8); ctx.lineTo(x, h - bottom + 4); ctx.stroke();
+    ctx.fillStyle = "rgba(148,163,184,.62)";
+    ctx.font = "7px ui-monospace, monospace";
+    ctx.save();
+    ctx.translate(x, top - 13);
+    ctx.rotate(-0.35);
+    ctx.textAlign = "center";
+    ctx.fillText(layer.label.replace(/Head /, "H").replace(/Encoder /, "E").replace(/ · (pre|post)/, "").slice(0, 16), 0, 0);
+    ctx.restore();
+  });
+  const dimColor = ["#22d3ee", "#a78bfa", "#fbbf24"][state.circuit.dim] || "#a78bfa";
+  data.edges.forEach((edge) => {
+    const a = nodePos[edge.source];
+    const b = nodePos[edge.target];
+    if (!a || !b) return;
+    const targetLayer = data.nodes.find((node) => node.id === edge.target)?.layer_index ?? 0;
+    if (targetLayer > reveal + 0.01) return;
+    const negative = edge.weight < 0;
+    ctx.strokeStyle = negative ? `rgba(251,113,133,${0.12 + 0.6 * edge.norm})` : `rgba(34,211,238,${0.12 + 0.65 * edge.norm})`;
+    ctx.lineWidth = 0.7 + 2.6 * edge.norm;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  });
+  data.nodes.forEach((node) => {
+    if (node.layer_index > reveal + 0.01) return;
+    const point = nodePos[node.id];
+    if (!point) return;
+    const strength = clamp(Math.abs(node.corr), 0, 1);
+    ctx.fillStyle = node.is_output ? dimColor : node.corr < 0 ? "#fb7185" : dimColor;
+    ctx.globalAlpha = 0.45 + 0.55 * strength;
+    ctx.beginPath(); ctx.arc(point.x, point.y, 2.8 + 4.2 * strength, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "rgba(226,240,255,.72)";
+    ctx.font = "7px ui-monospace, monospace";
+    ctx.fillText(node.is_output ? `b${state.circuit.dim}` : `#${node.unit}`, point.x + 7, point.y + 2);
+    node.screen = point;
+  });
+  ctx.fillStyle = "rgba(148,163,184,.65)";
+  ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("Layer →", w - right - 38, h - 5);
+  ctx.save(); ctx.translate(10, top + 50); ctx.rotate(-Math.PI / 2); ctx.fillText("Korrelation ↑", 0, 0); ctx.restore();
+  ctx.restore();
+  state.circuit.nodeScreen = data.nodes;
+  updateCircuitUI(data);
+}
+
+function updateCircuitUI(data) {
+  const status = $("#circuit-status");
+  if (status) status.textContent = `${data.label} · ${data.nodes.length} Units · ${data.edges.length} Kanten`;
+  const insight = $("#circuit-insight");
+  if (insight) {
+    const emergence = data.emergence_layer;
+    const sep = state.mechanism?.separable_from?.dims?.find((item) => item.dim === state.circuit.dim);
+    insight.innerHTML = `<b>${emergence ? `Circuit bildet sich ab ${esc(emergence.label)}` : "Noch kein starker Circuit"}</b><span>${emergence ? `Stärkste Korrelation ${Number(data.max_corr).toFixed(2)}.` : "Keine Unit über |Korrelation| 0,40."}${sep ? ` · Trennbar ab ${esc(sep.label)} (MAE ${Number(sep.mae).toFixed(2)})` : ""}</span>`;
+  }
+  const legend = $("#circuit-legend");
+  if (legend) {
+    legend.innerHTML = `<span class="color-legend-title">CIRCUIT · ${esc(data.label)}</span><span class="color-swatch" style="color:#22d3ee"><i style="background:#22d3ee"></i>positive Korrelation</span><span class="color-swatch" style="color:#fb7185"><i style="background:#fb7185"></i>negative Korrelation</span><span class="micro">Kanten: echte Gewichte, Breite = Stärke.</span>`;
+  }
+  const nodes = $("#circuit-nodes");
+  if (nodes) {
+    nodes.innerHTML = data.nodes.slice(0, 10).map((node) => `<div class="circuit-node-row"><span>${esc(node.layer_label)}</span><b>#${node.unit}</b><i>${node.corr.toFixed(2)}</i></div>`).join("");
+  }
+}
+
+function renderMethodCharts(data) {
+  if (!data?.rows?.length) return;
+  const rows = data.rows;
+  const palette = { b0: "#22d3ee", b1: "#a78bfa", b2: "#fbbf24", mean: "#a3e635", knn: "#94a3b8" };
+  const draw = (selector, lines, maxValue, title) => {
+    const canvas = $(selector);
+    if (!canvas) return;
+    const { ctx, w, h } = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    const left = 40, right = 16, top = 18, bottom = 32;
+    const plotW = w - left - right, plotH = h - top - bottom;
+    const yMax = Math.max(0.15, maxValue) * 1.12;
+    const x = (index) => left + (rows.length <= 1 ? plotW / 2 : (index / (rows.length - 1)) * plotW);
+    const y = (value) => top + (1 - Math.min(value, yMax) / yMax) * plotH;
+    ctx.strokeStyle = "rgba(148,163,184,.1)";
+    for (let i = 0; i <= 4; i += 1) {
+      const yy = top + (i / 4) * plotH;
+      ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke();
+      ctx.fillStyle = "rgba(148,163,184,.55)"; ctx.font = "8px ui-monospace, monospace";
+      ctx.fillText((yMax * (1 - i / 4)).toFixed(2), 2, yy + 3);
     }
-    $$("#analysis-subnav button").forEach((button) => button.classList.toggle("active", button.dataset.scroll === active));
+    lines.forEach((line) => {
+      const pts = rows.map((row, index) => {
+        const value = line.value(row);
+        return value == null || !Number.isFinite(value) ? null : { x: x(index), y: y(value) };
+      }).filter(Boolean);
+      if (!pts.length) return;
+      ctx.beginPath();
+      pts.forEach((point, index) => { if (index === 0) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y); });
+      ctx.strokeStyle = line.color; ctx.lineWidth = line.width || 1.3; ctx.stroke();
+      pts.forEach((point) => { ctx.fillStyle = line.color; ctx.beginPath(); ctx.arc(point.x, point.y, 1.8, 0, Math.PI * 2); ctx.fill(); });
+    });
+    ctx.fillStyle = "rgba(148,163,184,.65)"; ctx.font = "8px ui-monospace, monospace";
+    ctx.fillText("Layer →", w - right - 34, h - 4);
+    ctx.save(); ctx.translate(8, top + 44); ctx.rotate(-Math.PI / 2); ctx.fillText(title, 0, 0); ctx.restore();
   };
-  window.addEventListener("scroll", () => {
-    if (spyFrame) return;
-    spyFrame = requestAnimationFrame(spy);
-  }, { passive: true });
+  const max = Math.max(0.15, ...rows.flatMap((row) => [...(row.probe_mae || []), row.knn_mae ?? 0]));
+  draw("#method-linear-canvas", [
+    { value: (row) => row.probe_mae?.[0], color: palette.b0 },
+    { value: (row) => row.probe_mae?.[1], color: palette.b1 },
+    { value: (row) => row.probe_mae?.[2], color: palette.b2 },
+    { value: (row) => row.probe_mae_mean, color: palette.mean, width: 2 },
+  ], max, "CV-MAE ↓");
+  draw("#method-knn-canvas", [
+    { value: (row) => row.probe_mae_mean, color: palette.mean, width: 2 },
+    { value: (row) => row.knn_mae, color: palette.knn, width: 1.4 },
+  ], max, "MAE ↓");
+  draw("#method-dim-canvas", [
+    { value: (row) => row.effective_rank, color: palette.mean, width: 2 },
+    { value: (row) => row.participation, color: palette.b0, width: 1.3 },
+  ], Math.max(1, ...rows.map((row) => row.effective_rank || 0), ...rows.map((row) => row.participation || 0)), "Dimension ↓");
+  const best = rows.reduce((a, b) => (b.probe_mae_mean != null && (a.probe_mae_mean == null || b.probe_mae_mean < a.probe_mae_mean) ? b : a), rows[0]);
+  const sep = data.separable_from || {};
+  const dims = (sep.dims || []).map((item) => item.label ? `${item.label} ab ${esc(item.label)}${item.mae == null ? "" : ` (${Number(item.mae).toFixed(2)})`}` : "").filter(Boolean);
+  const linearInfo = $("#method-linear-info");
+  if (linearInfo) linearInfo.innerHTML = `<b>Beste Gesamtschicht: ${esc(best?.label || "–")}</b><span>CV-MAE ${best?.probe_mae_mean == null ? "–" : Number(best.probe_mae_mean).toFixed(2)} · Exact ${best?.probe_exact == null ? "–" : `${Math.round(100 * best.probe_exact)}%`}</span><span>${sep.overall ? `Trennbar ab ${esc(sep.overall.label)} (MAE ${Number(sep.overall.mae).toFixed(2)})` : `Noch keine Schicht unter MAE ${Number(sep.threshold || 0.3).toFixed(2)}.`}</span>`;
+  const knnInfo = $("#method-knn-info");
+  if (knnInfo) knnInfo.innerHTML = `<b>Linear vs. lokal</b><span>Output linear ${data.output_mae == null ? "–" : Number(data.output_mae).toFixed(2)} · kNN ${best?.knn_mae == null ? "–" : Number(best.knn_mae).toFixed(2)}.</span><span>kNN besser = Cluster/local; linear besser = Richtung im Raum.</span>`;
+  const dimInfo = $("#method-dim-info");
+  if (dimInfo) dimInfo.innerHTML = `<b>Effektive Dimension</b><span>Beste Schicht ${esc(best?.label || "–")}: ${best?.effective_rank == null ? "–" : Number(best.effective_rank).toFixed(2)} von ${best?.shape?.[1] ?? "?"}.</span><span>Participation ${best?.participation == null ? "–" : Number(best.participation).toFixed(2)}.</span>`;
+  const ckaInfo = $("#method-cka-info");
+  if (ckaInfo) {
+    let hi = { value: -1, a: 0, b: 0 };
+    (data.cka || []).forEach((row, i) => row.forEach((value, j) => { if (i !== j && value > hi.value) hi = { value, a: i, b: j }; }));
+    const labels = data.layer_labels || [];
+    ckaInfo.innerHTML = `<b>Stärkste Ähnlichkeit</b><span>${esc(labels[hi.a] || "?")} ↔ ${esc(labels[hi.b] || "?")} · CKA ${Number(hi.value).toFixed(2)}</span><span>Ein CKA-Sprung zeigt, wo das Netz seine Repräsentation umbaut.</span>`;
+  }
+  const tdaInfo = $("#mechanism-method-text");
+  if (tdaInfo && state.analysis.method === "tda" && state.analysis.data?.tda) {
+    const tda = state.analysis.data.tda;
+    tdaInfo.innerHTML = tda.available ? `TDA des gewählten Layers: Betti [${tda.betti.join(", ")}] bei ε=${Number(tda.epsilon).toFixed(3)}.` : `TDA: ${esc(tda.reason || "nicht verfügbar")}.`;
+  }
+}
+
+function drawCircuit() {
+  renderCircuit();
+}
+
+function bindFlightControls() {
+  const canvas = $("#flight-canvas");
+  if (canvas) bindOrbitCanvas(canvas, state.flight.orbit);
+  $("#flight-play")?.addEventListener("click", () => {
+    if (!state.mechanism?.journey?.length) return;
+    if (state.flight.t >= 0.999) state.flight.t = 0;
+    state.flight.playing = !state.flight.playing;
+    state.flight.last = performance.now();
+    drawFlight();
+  });
+  $("#flight-scrubber")?.addEventListener("input", (event) => {
+    state.flight.playing = false;
+    state.flight.t = clamp(Number(event.target.value) || 0, 0, 1);
+    drawFlight();
+  });
+  $("#flight-speed")?.addEventListener("input", (event) => {
+    state.flight.speed = clamp(Number(event.target.value) || 1.2, 0.1, 5);
+  });
+  $("#flight-color-mode")?.addEventListener("change", (event) => setAnalysisColorMode(event.target.value));
+  $("#flight-progress")?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-flight-layer]");
+    if (!button) return;
+    const frames = flightFrames();
+    if (!frames.length) return;
+    state.flight.t = Number(button.dataset.flightLayer) / Math.max(1, frames.length - 1);
+    state.flight.playing = false;
+    drawFlight();
+  });
+}
+
+function bindCircuitControls() {
+  $("#circuit-dim")?.addEventListener("change", (event) => {
+    state.circuit.dim = toInt(event.target.value, 1);
+    state.circuit.reveal = 1;
+    drawCircuit();
+  });
+  $("#circuit-play")?.addEventListener("click", () => {
+    if (!state.mechanism?.circuits?.dimensions?.[String(state.circuit.dim)]) return;
+    state.circuit.reveal = 0;
+    state.circuit.playing = true;
+    state.circuit.last = performance.now();
+    drawCircuit();
+  });
+  $("#circuit-canvas")?.addEventListener("click", (event) => {
+    const canvas = event.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const nodes = state.circuit.nodeScreen || [];
+    let nearest = null;
+    let best = 18;
+    for (const node of nodes) {
+      if (!node.screen) continue;
+      const dist = Math.hypot(node.screen.x - x, node.screen.y - y);
+      if (dist < best) { best = dist; nearest = node; }
+    }
+    if (!nearest) return;
+    state.analysis.layer = nearest.layer;
+    focusAnalysisLayer(nearest.layer, { scroll: false });
+    activateAnalysisTab("probe");
+  });
+}
+
+function bindAnalysisCockpit() {
+  bindAnalysisTooltips();
+  bindFlightControls();
+  bindCircuitControls();
   $("#analysis-help")?.addEventListener("click", () => $("#analysis-help-panel")?.classList.toggle("hidden"));
   $("#analysis-help-close")?.addEventListener("click", () => $("#analysis-help-panel")?.classList.add("hidden"));
-  $("#analysis-subnav")?.addEventListener("click", (ev) => {
-    const button = ev.target.closest("button[data-scroll]");
-    if (button) scrollAnalysisSection(button.dataset.scroll);
-  });
   $("#tab-analysis")?.addEventListener("click", (ev) => {
-    const scrollButton = ev.target.closest("[data-scroll]");
-    if (scrollButton && !ev.target.closest("#analysis-subnav")) {
-      scrollAnalysisSection(scrollButton.dataset.scroll);
+    const tabButton = ev.target.closest("[data-analysis-tab]");
+    if (tabButton) {
+      activateAnalysisTab(tabButton.dataset.analysisTab);
       return;
     }
     const action = ev.target.closest("[data-overview-action]");
@@ -2170,7 +2750,7 @@ function bindAnalysisCockpit() {
       if (kind === "train") activateTab("train");
       else if (kind === "best-layer") bestAnalysisLayer();
       else if (kind === "errors") scrollAnalysisSection("analysis-errors");
-      else if (kind === "mechanism") refreshMechanism();
+      else if (kind === "mechanism") { activateAnalysisTab("mechanics"); refreshMechanism(); }
       return;
     }
     const layer = ev.target.closest("[data-focus-layer]");
@@ -2247,10 +2827,10 @@ function bindAnalysisCockpit() {
       ev.preventDefault(); refreshAnalysis(true);
     } else if (ev.key.toLowerCase() === "c") {
       ev.preventDefault();
-      const modes = ["structure", "b1", "b2", "error", "saliency", "complexity", "layer"];
+      const modes = ["b0", "b1", "b2", "error", "margin", "saliency", "structure", "complexity", "layer"];
       const next = modes[(modes.indexOf(state.analysis.colorMode) + 1) % modes.length];
-      $("#analysis-color-mode").value = next;
-      $("#analysis-color-mode").dispatchEvent(new Event("change"));
+      setAnalysisColorMode(next);
+      renderLandscape(state.mechanism);
     } else if (ev.key.toLowerCase() === "t") {
       ev.preventDefault();
       state.analysis.tdaView = state.analysis.tdaView === "diagram" ? "barcode" : "diagram";
@@ -2371,16 +2951,7 @@ function bindAnalysisControls() {
   $("#analysis-color-mode").value = state.analysis.colorMode;
   renderAnalysisColorLegend(state.analysis.data, "analysis");
   $("#analysis-color-mode").addEventListener("change", () => {
-    state.analysis.colorMode = $("#analysis-color-mode").value;
-    localStorage.setItem("topolab-color-mode", state.analysis.colorMode);
-    renderAnalysisColorLegend(state.analysis.data, "analysis");
-    if (state.analysis.data) {
-      renderAnalysisPCA(state.analysis.data);
-      renderAnalysisColorLegend(state.analysis.data, "analysis");
-    }
-    if (state.mechanism) {
-      renderMechanismJourney(state.mechanism);
-    }
+    setAnalysisColorMode($("#analysis-color-mode").value);
   });
   $("#analysis-layer").addEventListener("change", () => {
     state.analysis.layer = $("#analysis-layer").value;
@@ -4320,8 +4891,31 @@ function loop(now) {
     state.chartDirty = false;
     drawChart();
   }
-  if (state.activeTab === "analysis" && state.analysis.data) {
-    if (state.analysis.axes === "3d") {
+  if (state.activeTab === "analysis") {
+    const tab = state.analysis.subtab;
+    if (tab === "flight" && state.mechanism?.journey?.length) {
+      const frames = state.mechanism.journey;
+      const dt = Math.min(0.08, (now - (state.flight.last || now)) / 1000);
+      state.flight.last = now;
+      if (state.flight.playing) {
+        state.flight.t = clamp(state.flight.t + (dt * state.flight.speed) / Math.max(1, frames.length - 1), 0, 1);
+        if (state.flight.t >= 1) state.flight.playing = false;
+      }
+      const spin = $("#flight-spin")?.checked;
+      if (spin) state.flight.orbit.yaw += dt * 0.18;
+      if (state.flight.playing || spin || state.flight.dirty) {
+        drawFlight();
+        state.flight.dirty = false;
+      }
+    }
+    if (tab === "circuit" && state.circuit.playing) {
+      const dt = Math.min(0.08, (now - (state.circuit.last || now)) / 1000);
+      state.circuit.last = now;
+      state.circuit.reveal = Math.min((state.mechanism?.circuits?.dimensions?.[String(state.circuit.dim)]?.layers || []).length, state.circuit.reveal + dt * 2.4);
+      drawCircuit();
+      if (state.circuit.reveal >= ((state.mechanism?.circuits?.dimensions?.[String(state.circuit.dim)]?.layers || []).length)) state.circuit.playing = false;
+    }
+    if (tab === "probe" && state.analysis.data && state.analysis.axes === "3d") {
       const spin = $("#analysis-spin")?.checked;
       if (spin) state.analysis.orbit.yaw += 0.006;
       if (spin || state.analysis.pca3dDirty) {
@@ -4329,11 +4923,13 @@ function loop(now) {
         state.analysis.pca3dDirty = false;
       }
     }
-    const spin = $("#saliency-spin")?.checked;
-    if (spin) state.analysis.saliencyOrbit.yaw += 0.006;
-    if (spin || state.analysis.saliencyDirty) {
-      renderAnalysisSaliency(state.analysis.data);
-      state.analysis.saliencyDirty = false;
+    if (tab === "mechanics" && state.analysis.method === "saliency" && state.analysis.data) {
+      const spin = $("#saliency-spin")?.checked;
+      if (spin) state.analysis.saliencyOrbit.yaw += 0.006;
+      if (spin || state.analysis.saliencyDirty) {
+        renderAnalysisSaliency(state.analysis.data);
+        state.analysis.saliencyDirty = false;
+      }
     }
   }
 }

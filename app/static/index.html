@@ -422,172 +422,290 @@
   </section>
 
   <section id="tab-analysis" class="tab-panel">
-    <div class="lab-page">
+    <div class="lab-page analysis-page">
       <div class="lab-title">
         <div><div class="eyebrow">REPRÄSENTATIONS-LABOR</div><h1>Wie das Netz den Raum faltet</h1></div>
-        <div class="lab-actions"><span id="analysis-phase" class="chip-soft">Phase –</span><button id="analysis-help" class="mini-toggle" type="button" title="Begriffe & Tastatur">?</button><span id="analysis-status" class="chip-soft">nicht geladen</span><button id="analysis-refresh" class="btn btn-ghost" type="button">Aktualisieren</button></div>
+        <div class="lab-actions"><span id="analysis-phase" class="chip-soft" data-help="Phase des Trainings: Frühphase, Formt sich oder Gelöst. Sie basiert auf dem Anteil exakter Buffer-Vorhersagen.">Phase –</span><button id="analysis-help" class="mini-toggle" type="button" data-help="Öffnet das Glossar mit kurzen Erklärungen zu Probes, PCA, TDA, Saliency, Farben und Tastatur.">?</button><span id="analysis-status" class="chip-soft" data-help="Zeigt Schritt, Backend, aktuellen Layer und Rechenzeit der Sonde. 'cache' bedeutet, dass das Ergebnis unverändert wiederverwendet wurde.">nicht geladen</span><button id="analysis-refresh" class="btn btn-ghost" type="button" data-help="Berechnet die Sonde neu. Bei pausiertem Training werden Mechanik und Circuit im Tiefenmodus gemessen.">Aktualisieren</button></div>
       </div>
-      <section id="analysis-overview" class="panel analysis-overview">
-        <div class="panel-head">
-          <div><div class="eyebrow">LESEANSICHT</div><h2>Was du gerade siehst</h2></div>
-          <div class="lab-actions"><span id="overview-source" class="chip-soft">warte auf Modell</span><span id="overview-perf" class="chip-soft">–</span></div>
+
+      <nav class="analysis-subnav analysis-tabs" id="analysis-subnav" role="tablist" aria-label="Analyse-Untertabs">
+        <button type="button" role="tab" data-analysis-tab="overview" class="active" data-help="Der allgemeine Einstieg: Phase, beste Schicht, Fehlerbild und empfohlene nächste Schritte. Alles hier ist eine Zusammenfassung der späteren Tabs.">Überblick</button>
+        <button type="button" role="tab" data-analysis-tab="model" data-help="Modell-Summary: alle Layer mit Stage, Input/Output, Aktivierung, Parametern und Weight-/Bias-Normen. Allgemein und unabhängig von Beispielwahl.">Modell</button>
+        <button type="button" role="tab" data-analysis-tab="layer" data-help="Die Layer-Landschaft: Probes über alle Schichten, Trennschwelle, vollständige Tabelle, Layer-Reise und Trainings-Timeline.">Layer</button>
+        <button type="button" role="tab" data-analysis-tab="flight" data-help="Der Layer-Flug: eine sanfte 3D-Animation durch die PCA-Repräsentationen aller Layer. Zeigt, ab welcher Schicht die Betti-Klassen trennbar werden.">Flug</button>
+        <button type="button" role="tab" data-analysis-tab="probe" data-help="Die Sonde: eine große PCA des aktuell gewählten Beispiels und Layers, mit Hover-Inspektor, Farbmodi und Achsen.">Sonde</button>
+        <button type="button" role="tab" data-analysis-tab="mechanics" data-help="Die Mechanik: echte Methoden-Untertabs für lineare Probe, kNN, CKA, effektive Dimension, TDA und Saliency.">Mechanik</button>
+        <button type="button" role="tab" data-analysis-tab="circuit" data-help="Circuit-Erkennung: zeigt die Units und echten Gewichte, die sich für eine Betti-Dimension durch die Schichten verbinden.">Circuit</button>
+        <button type="button" role="tab" data-analysis-tab="errors" data-help="Fehlerbild: Konfusionsmatrizen und konkrete Fehlerbeispiele. Klick auf eine Zelle filtert passende Fälle.">Fehler</button>
+        <span class="subnav-hint">Tabs sind nach Abhängigkeit sortiert: oben allgemein, rechts/weiter unten speziell</span>
+      </nav>
+
+      <section id="analysis-context" class="panel analysis-context">
+        <div class="context-head"><div><div class="eyebrow">GLOBALER KONTEXT</div><h2>Diese Auswahl gilt für alle Tabs</h2></div><span class="chip-soft" id="context-status" data-help="Der Kontext wird bei jeder Änderung neu an die Analyse geschickt. Alle späteren Plots reagieren darauf.">warte auf Modell</span></div>
+        <div class="context-grid">
+          <label class="field context-sample"><span>Beispiel</span><select id="analysis-sample" data-help="Wählt das Datensatz-Beispiel, dessen Aktivierungen, Saliency und Fehler in allen Tabs untersucht werden."></select><div id="analysis-sample-meta" class="sample-meta">–</div></label>
+          <label class="field"><span>Quelle</span><select id="analysis-source" data-help="Datensatz-Beispiele: PCA über viele Beispiele einer Schicht. Punkte einer Probe: alle Punkte des gewählten Beispiels in dieser Schicht."><option value="examples">Datensatz-Beispiele</option><option value="points">Punkte einer Probe</option></select></label>
+          <label class="field"><span>Layer</span><select id="analysis-layer" data-help="Die Schicht, deren Repräsentation in Sonde, Saliency, TDA und Circuit betrachtet wird."></select><div class="layer-jump-row"><button id="analysis-layer-prev" class="mini-toggle" type="button" title="Vorheriger Layer" data-help="Eine Schicht zurück.">‹</button><button id="analysis-best-layer" class="mini-toggle" type="button" title="Beste Schicht" data-help="Springt zu der Schicht mit dem niedrigsten Probe-MAE über alle Betti-Dimensionen.">Beste</button><button id="analysis-layer-next" class="mini-toggle" type="button" title="Nächster Layer" data-help="Eine Schicht weiter.">›</button></div></label>
+          <label class="field"><span>Farbcode</span><select id="analysis-color-mode" data-help="Legt fest, was die Punktfarbe bedeutet. 'Betti b₁' zeigt Löcher, 'Fehler' zeigt falsche Vorhersagen, 'Margin' zeigt Sicherheit pro Dimension.">
+            <optgroup label="Topologie / Bedeutung">
+              <option value="b0">Betti b₀ · Komponenten</option>
+              <option value="b1" selected>Betti b₁ · Löcher</option>
+              <option value="b2">Betti b₂ · Hohlräume</option>
+              <option value="error">Fehler · exakt/±1/größer</option>
+              <option value="margin">Margin · Nähe zur Entscheidung</option>
+              <option value="saliency">Saliency / Output</option>
+            </optgroup>
+            <optgroup label="Struktur">
+              <option value="structure">Strukturfarben · Typ</option>
+              <option value="complexity">Komplexität · Instanzen</option>
+              <option value="layer">Layer-Tiefe · nur Reise/Flug</option>
+            </optgroup>
+          </select></label>
+          <div id="analysis-color-legend" class="color-legend" data-help="Erklärt die aktive Farbskala. Bei Topologie-Farben bedeutet mehr Betti = wärmer; bei Fehlern Grün = exakt, Gelb = ±1, Rot = mehr."></div>
+          <div class="context-live"><label class="toggle-row"><span><strong>Live aktualisieren</strong><small data-help="Aktualisiert die Sonde automatisch, während trainiert wird. Probes laufen live im Schnellmodus.">nur bei sichtbarem Tab</small></span><input id="analysis-auto" type="checkbox" class="switch" checked /><i></i></label><div class="hint-box compact" id="analysis-hint" data-help="Die Analyse läuft nur bei sichtbarem Tab. Pausiert kannst du Parameter ändern und manuell neu messen.">Wähle oben Beispiel, Quelle und Layer.</div></div>
         </div>
-        <div id="analysis-overview-cards" class="overview-cards">
-          <div class="overview-card skeleton"><span>Phase</span><b>–</b><small>Training starten oder Modell laden</small></div>
-          <div class="overview-card skeleton"><span>Beste Schicht</span><b>–</b><small>Probes messen die Betti-Information</small></div>
-          <div class="overview-card skeleton"><span>Fehlerbild</span><b>–</b><small>Confusion und Beispiele</small></div>
-          <div class="overview-card skeleton"><span>Nächster Schritt</span><b>–</b><small>Layer öffnen</small></div>
-        </div>
-        <div id="analysis-paths" class="analysis-paths">
-          <button type="button" data-scroll="analysis-focus"><b>Verstehen</b><span>PCA, Saliency & Formeln</span></button>
-          <button type="button" data-scroll="analysis-landscape"><b>Forschen</b><span>Probes über alle Layer</span></button>
-          <button type="button" data-scroll="analysis-errors"><b>Debuggen</b><span>Confusion & Fehlerfälle</span></button>
-          <button type="button" data-scroll="analysis-topology"><b>Topologie</b><span>TDA, Barcode & Diagramm</span></button>
-        </div>
-        <div id="analysis-next" class="analysis-next"></div>
       </section>
+
       <section id="analysis-help-panel" class="panel analysis-help hidden">
         <div class="panel-head"><div><div class="eyebrow">GLOSSAR</div><h2>Was bedeuten die Plots?</h2></div><button id="analysis-help-close" class="mini-toggle" type="button">schließen</button></div>
         <div class="help-grid">
           <div><b>Probe</b><span>Ein einfaches Modell (Ridge/kNN) liest die Betti-Zahlen aus einer Schicht. Niedriger MAE = die Information ist dort leichter lesbar.</span></div>
-          <div><b>Layer-Landschaft</b><span>b₀/b₁/b₂ und der Mittelwert über die Tiefe. Klick auf eine Linie oder Karte öffnet diese Schicht in der Sonde.</span></div>
-          <div><b>PCA</b><span>Projektion der Aktivierungen auf die wichtigsten Richtungen. Strukturfarben zeigen den Formtyp; andere Farbcodes zeigen Betti, Fehler oder Saliency.</span></div>
+          <div><b>Layer-Landschaft</b><span>b₀/b₁/b₂ und der Mittelwert über die Tiefe. Die Trennschwelle markiert, ab wann ein Probe-MAE ≤ 0,30 ist.</span></div>
+          <div><b>PCA</b><span>Projektion der Aktivierungen auf die wichtigsten Richtungen. Die Achsen sind PC1/PC2/PC3; Farben sind über den Farbcode oben wählbar.</span></div>
+          <div><b>Flug</b><span>Interpoliert zwischen alignment-normalisierten PCA-Frames aufeinanderfolgender Layer. So siehst du, wie sich die Klassen über die Tiefe sortieren.</span></div>
           <div><b>TDA</b><span>Vietoris–Rips-Persistenz: Barcode oder Geburts-/Todesdiagramm. Farbe = Homologie-Dimension H0/H1/H2.</span></div>
           <div><b>Saliency</b><span>∂ŷ/∂x: welche Input-Punkte die gewählte Betti-Komponente am stärksten beeinflussen.</span></div>
-          <div><b>Phasen</b><span>Frühphase → Formt sich → Gelöst. Meilensteine markieren 50 %, 80 % und 95 % exakte Buffer-Beispiele.</span></div>
-          <div><b>Farbcodes</b><span>Struktur (Typ), Betti b₁/b₂, Fehler, Saliency/Output, Komplexität und Layer-Tiefe. Die Legende erklärt die aktive Skala.</span></div>
+          <div><b>Circuit</b><span>Ausgewählte Units mit hoher Korrelation zur Ziel-Betti-Zahl, verbunden über echte Gewichte der Dense-Schichten.</span></div>
+          <div><b>Farben</b><span>Betti b₀/b₁/b₂, Fehler, Margin, Saliency, Struktur, Komplexität und Layer-Tiefe. Jede Skala wird in der Legende erklärt.</span></div>
           <div><b>Tastatur</b><span>←/→ Beispiel · Shift+←/→ Layer · B beste Schicht · R neu messen · C Farbe · T Barcode/Diagramm</span></div>
         </div>
       </section>
-      <nav class="analysis-subnav" id="analysis-subnav" aria-label="Analyse-Abschnitte">
-        <button type="button" data-scroll="analysis-overview" class="active">Überblick</button>
-        <button type="button" data-scroll="analysis-landscape">Layer-Landschaft</button>
-        <button type="button" data-scroll="analysis-focus">Sonde</button>
-        <button type="button" data-scroll="analysis-topology">Topologie</button>
-        <button type="button" data-scroll="analysis-errors">Fehler</button>
-        <button type="button" data-scroll="analysis-mechanics">Mechanik</button>
-        <span class="subnav-hint">←/→ Beispiel · Shift+←/→ Layer · B beste Schicht · C Farbe</span>
-      </nav>
-      <section id="analysis-landscape" class="panel landscape-panel">
-        <div class="panel-head">
-          <div><div class="eyebrow">LAYER-LANDSCHAFT</div><h2>Wo entsteht welche Betti-Information?</h2></div>
-          <div class="lab-actions"><label class="tool"><input id="landscape-show-knn" type="checkbox" /><span>kNN</span></label><select id="mechanism-quality" class="mini-select" title="Schnell: 80 Beispiele/3-fold · Tief: 200/5-fold"><option value="auto">Auto</option><option value="fast">Schnell</option><option value="deep">Tief</option></select><span id="landscape-status" class="chip-soft">noch nicht gemessen</span></div>
-        </div>
-        <div class="landscape-grid">
-          <div class="landscape-chart">
-            <div class="lab-canvas-wrap"><canvas id="mechanism-probe-curve"></canvas><div id="probe-empty" class="chart-empty">Mechanik messen, um die Layer-Landschaft zu sehen.</div></div>
-            <div class="chart-legend landscape-legend"><span class="lg"><i style="background:#22d3ee"></i>b₀</span><span class="lg"><i style="background:#a78bfa"></i>b₁</span><span class="lg"><i style="background:#fbbf24"></i>b₂</span><span class="lg"><i style="background:#a3e635"></i>Mittel</span><span class="lg muted"><i style="background:#94a3b8"></i>kNN (gestrichelt)</span></div>
+
+      <div class="analysis-tabpanel active" data-analysis-panel="overview">
+        <section id="analysis-overview" class="panel analysis-overview">
+          <div class="panel-head">
+            <div><div class="eyebrow">LESEANSICHT</div><h2>Was du gerade siehst</h2></div>
+            <div class="lab-actions"><span id="overview-source" class="chip-soft" data-help="Zeigt Schritt, Buffergröße und ob trainiert wird. Die Karten darunter fassen die wichtigsten Messungen zusammen.">warte auf Modell</span><span id="overview-perf" class="chip-soft" data-help="Rechenzeit und Cache-Status von Sonde und Mechanik.">–</span></div>
           </div>
-          <div id="analysis-best-layers" class="best-layer-grid">
-            <div class="best-layer-card skeleton"><span>Gesamt</span><b>–</b><small>Mechanik messen</small></div>
-            <div class="best-layer-card skeleton"><span>b₀</span><b>–</b><small>–</small></div>
-            <div class="best-layer-card skeleton"><span>b₁</span><b>–</b><small>–</small></div>
-            <div class="best-layer-card skeleton"><span>b₂</span><b>–</b><small>–</small></div>
+          <div id="analysis-overview-cards" class="overview-cards">
+            <div class="overview-card skeleton"><span>Phase</span><b>–</b><small>Training starten oder Modell laden</small></div>
+            <div class="overview-card skeleton"><span>Beste Schicht</span><b>–</b><small>Probes messen die Betti-Information</small></div>
+            <div class="overview-card skeleton"><span>Fehlerbild</span><b>–</b><small>Confusion und Beispiele</small></div>
+            <div class="overview-card skeleton"><span>Nächster Schritt</span><b>–</b><small>Layer öffnen</small></div>
           </div>
-        </div>
-        <div id="analysis-stage-summary" class="stage-summary"></div>
-        <div class="hint-box">Jede Linie ist eine lineare Sonde pro Betti-Dimension: niedriger MAE = die Information ist in dieser Schicht leichter linear lesbar. Klick auf einen Layer springt direkt in die Sonde.</div>
-      </section>
-      <div id="analysis-focus" class="lab-grid">
-        <section class="panel lab-controls">
-          <div class="panel-head"><div><div class="eyebrow">SONDE</div><h2>Layer &amp; TDA</h2></div></div>
-          <div class="lab-control-body">
-            <label class="field"><span>Beispiel</span><select id="analysis-sample"></select></label>
-            <div id="analysis-sample-meta" class="sample-meta">–</div>
-            <label class="field"><span>Quelle</span><select id="analysis-source"><option value="examples">Datensatz-Beispiele</option><option value="points">Punkte einer Probe</option></select></label>
-            <label class="field"><span>Layer</span><select id="analysis-layer"></select></label>
-            <div class="layer-jump-row"><button id="analysis-layer-prev" class="mini-toggle" type="button" title="Vorheriger Layer">‹</button><button id="analysis-best-layer" class="mini-toggle" type="button" title="Beste Schicht öffnen">Beste</button><button id="analysis-layer-next" class="mini-toggle" type="button" title="Nächster Layer">›</button></div>
-            <label class="field"><span>Farbcode</span><select id="analysis-color-mode">
-              <optgroup label="Struktur">
-                <option value="structure">Strukturfarben (Typ)</option>
-                <option value="complexity">Komplexität (Instanzen)</option>
-              </optgroup>
-              <optgroup label="Bedeutung">
-                <option value="b1">Betti b₁ (Ziel)</option>
-                <option value="b2">Betti b₂ (Ziel)</option>
-                <option value="error">Fehler (gerundet)</option>
-                <option value="saliency">Saliency / Output</option>
-                <option value="layer">Layer-Tiefe (nur Reise)</option>
-              </optgroup>
-            </select></label>
-            <div id="analysis-color-legend" class="color-legend"></div>
-            <div class="field-row two">
-              <label class="field"><span>maxdim</span><select id="analysis-maxdim"><option value="1">H0 + H1</option><option value="2">H0 + H1 + H2</option></select></label>
-              <label class="field"><span>Saliency für</span><select id="analysis-output"><option value="0">b₀</option><option value="1" selected>b₁</option><option value="2">b₂</option></select></label>
-            </div>
-            <div class="slider-row">
-              <div class="slider-head"><span>TDA ε</span><b id="analysis-eps-val">–</b></div>
-              <input id="analysis-epsilon" type="range" min="0" max="1" step="0.001" />
-              <small>Filtrationsradius. Auto-Wert = 25%-Quantil der paarweisen Distanzen.</small>
-            </div>
-            <label class="toggle-row"><span><strong>Live aktualisieren</strong><small>nur wenn dieser Tab sichtbar ist</small></span><input id="analysis-auto" type="checkbox" class="switch" checked /><i></i></label>
-            <div class="hint-box" id="analysis-hint">Analyse wird nur bei sichtbarem Tab berechnet. Wähle ein Beispiel und einen Layer.</div>
+          <div id="analysis-paths" class="analysis-paths">
+            <button type="button" data-analysis-tab="probe" data-help="Öffnet die Sonde: große PCA des gewählten Beispiels/Layers mit Hover und Farbcodes."><b>Verstehen</b><span>PCA & Layer-Sonde</span></button>
+            <button type="button" data-analysis-tab="layer" data-help="Öffnet die Layer-Landschaft: alle Schichten, Probes, Trennschwelle und Tabelle."><b>Forschen</b><span>Probes über alle Layer</span></button>
+            <button type="button" data-analysis-tab="flight" data-help="Öffnet den Layer-Flug: animierte 3D-Reise durch die Schichten bis zur Trennung."><b>Fliegen</b><span>Animation durch Layer</span></button>
+            <button type="button" data-analysis-tab="circuit" data-help="Öffnet die Circuit-Erkennung: Units und Gewichte, die die Ziel-Betti-Zahl tragen."><b>Circuit</b><span>Wie der Schaltkreis entsteht</span></button>
+            <button type="button" data-analysis-tab="errors" data-help="Öffnet das Fehlerbild: Confusion und konkrete Fehlerfälle."><b>Debuggen</b><span>Confusion & Fehlerfälle</span></button>
           </div>
+          <div id="analysis-next" class="analysis-next"></div>
         </section>
-        <section class="panel lab-view">
-          <div class="panel-head"><div><div class="eyebrow">PROJEKTION</div><h2 id="analysis-layer-title">PCA der Aktivierungen</h2></div>
-          <div class="lab-head-tools"><label class="tool"><input id="analysis-spin" type="checkbox" checked /><span>Spin</span></label><div class="segmented lab-axes" id="analysis-axes"><button type="button" data-axes="12" class="active">PC1×PC2</button><button type="button" data-axes="13">PC1×PC3</button><button type="button" data-axes="23">PC2×PC3</button><button type="button" data-axes="3d">3D</button></div></div></div>
-          <div class="lab-canvas-wrap"><canvas id="analysis-pca"></canvas><div id="analysis-empty" class="chart-empty">Analyse starten …</div><div id="analysis-hover" class="analysis-hover hidden"></div></div>
-          <div class="lab-view-foot"><span id="analysis-explained">–</span><span id="analysis-shape">–</span></div>
+      </div>
+
+      <div class="analysis-tabpanel" data-analysis-panel="model">
+        <section id="analysis-model" class="panel model-summary-panel">
+          <div class="panel-head"><div><div class="eyebrow">MODELL-SUMMARY</div><h2>Layer, Parameter, Normen</h2></div><div class="lab-actions"><span id="model-summary-status" class="chip-soft" data-help="Zeigt Schritt und Backend der aktuellen Modellzusammenfassung.">nicht geladen</span><button id="model-summary-refresh" class="btn btn-ghost" type="button" data-help="Liest die aktuelle Architektur und Gewichts-Normen neu aus dem Modell.">Aktualisieren</button></div></div>
+          <div id="model-summary-stats" class="model-summary-stats"></div>
+          <div id="model-summary-flow" class="model-summary-flow" data-help="Der Datenfluss von Input über Encoder/Pooling und Hidden-Layer zum Betti-Output. Breite und Farbe der Chips zeigen die Parameterlast."></div>
+          <div id="model-summary-table" class="model-summary-table" data-help="Jede Zeile ist eine Dense-Schicht. Params = Gewichte + Bias. Weight-Norm und Bias-Norm zeigen die aktuelle Größe; Max |w| die stärkste Einzelverbindung."><div class="empty-small">Modell laden oder trainieren.</div></div>
+          <div class="hint-box">Die Tabelle beschreibt das aktuell geladene Modell, nicht den Trainings-Buffer. Bei laufendem Training werden die Normen periodisch aktualisiert.</div>
         </section>
-        <section id="analysis-topology" class="panel lab-side">
-          <div class="panel-head"><div><div class="eyebrow">TOPOLOGIE</div><h2>TDA &amp; Formeln</h2></div><div class="lab-actions"><div class="segmented tda-views" id="tda-views"><button type="button" data-view="barcode" class="active">Barcode</button><button type="button" data-view="diagram">Diagramm</button></div><span class="chip-soft" id="analysis-tda-status">–</span></div></div>
-          <div class="lab-control-body">
-            <div class="betti-live" id="analysis-betti"></div>
-            <div class="lab-canvas-wrap short"><canvas id="analysis-barcode"></canvas></div>
-            <div class="tda-dim-legend"><span style="color:#22d3ee"><i style="background:#22d3ee"></i>H0</span><span style="color:#f472b6"><i style="background:#f472b6"></i>H1</span><span style="color:#a3e635"><i style="background:#a3e635"></i>H2</span><span class="micro">Farbe = Homologie-Dimension</span></div>
-            <div id="analysis-stats" class="micro"></div>
-            <div id="analysis-formulas" class="formula-box"></div>
-            <button id="analysis-export" class="btn btn-ghost btn-wide" type="button">Analyse als JSON exportieren</button>
-            <button id="analysis-export-png" class="btn btn-ghost btn-wide" type="button">Aktuelle Projektion als PNG</button>
+      </div>
+
+      <div class="analysis-tabpanel" data-analysis-panel="layer">
+        <section id="analysis-landscape" class="panel landscape-panel">
+          <div class="panel-head">
+            <div><div class="eyebrow">LAYER-LANDSCHAFT</div><h2>Wo entsteht welche Betti-Information?</h2></div>
+            <div class="lab-actions"><label class="tool" data-help="Zeigt zusätzlich die kNN-Probe als gestrichelte Linie. kNN besser als linear bedeutet lokal/nichtlinear kodiert."><input id="landscape-show-knn" type="checkbox" /><span>kNN</span></label><select id="mechanism-quality" class="mini-select" title="Schnell: 80/3-fold · Tief: 200/5-fold" data-help="Schnell = 80 Beispiele, 3-fold, für Live-Updates. Tief = 200 Beispiele, 5-fold, genauer aber langsamer."><option value="auto">Auto</option><option value="fast">Schnell</option><option value="deep">Tief</option></select><span id="landscape-status" class="chip-soft" data-help="Zeigt Anzahl Layer, Beispiele, Phase und Rechenzeit der Mechanik.">noch nicht gemessen</span></div>
+          </div>
+          <div class="landscape-grid">
+            <div class="landscape-chart">
+              <div class="lab-canvas-wrap" data-help="X = Layer-Tiefe, Y = CV-MAE der linearen Sonde. Niedriger ist besser. Die grüne Linie ist der Mittelwert, gestrichelt optional kNN."><canvas id="mechanism-probe-curve"></canvas><div id="probe-empty" class="chart-empty">Mechanik messen, um die Layer-Landschaft zu sehen.</div></div>
+              <div class="chart-legend landscape-legend"><span class="lg"><i style="background:#22d3ee"></i>b₀</span><span class="lg"><i style="background:#a78bfa"></i>b₁</span><span class="lg"><i style="background:#fbbf24"></i>b₂</span><span class="lg"><i style="background:#a3e635"></i>Mittel</span><span class="lg muted"><i style="background:#94a3b8"></i>kNN</span></div>
+            </div>
+            <div id="analysis-best-layers" class="best-layer-grid">
+              <div class="best-layer-card skeleton"><span>Gesamt</span><b>–</b><small>Mechanik messen</small></div>
+              <div class="best-layer-card skeleton"><span>b₀</span><b>–</b><small>–</small></div>
+              <div class="best-layer-card skeleton"><span>b₁</span><b>–</b><small>–</small></div>
+              <div class="best-layer-card skeleton"><span>b₂</span><b>–</b><small>–</small></div>
+            </div>
+          </div>
+          <div id="analysis-stage-summary" class="stage-summary"></div>
+          <div id="layer-separability" class="separability-strip" data-help="Zeigt die erste Schicht, in der die lineare Probe unter die Trennschwelle fällt. Das ist der Punkt, ab dem die Betti-Information linear lesbar wird."></div>
+          <div class="hint-box">Jede Linie ist eine lineare Sonde pro Betti-Dimension. Klick auf einen Layer springt in die Sonde; die Tabelle unten zeigt alle Werte exakt.</div>
+        </section>
+        <section class="panel layer-table-panel">
+          <div class="panel-head"><div><div class="eyebrow">ALLE LAYER</div><h2>Probe-Tabelle</h2></div><span class="chip-soft" data-help="MAE = mittlerer absoluter Fehler der Probe. Exact = Anteil komplett korrekter Betti-Vektoren. eff.dim = effektive Dimension der Aktivierungen.">CV · 5-fold im Tiefenmodus</span></div>
+          <div id="mechanism-table" class="mechanism-table"><div class="empty-small">Noch nicht berechnet.</div></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><div><div class="eyebrow">LAYER-REISE</div><h2>So faltet sich der Raum</h2></div><span class="chip-soft" data-help="Jede Karte ist die PCA-2D-Projektion einer Schicht. Klick öffnet die Schicht in der Sonde; die Animation im Flug-Tab interpoliert dieselben Frames.">PCA 2D · klickbar</span></div>
+          <div id="mechanism-journey" class="mechanism-journey"></div>
+        </section>
+        <section class="panel">
+          <div class="mechanism-timeline-head"><span>PROBE-MAE ÜBER TRAINING</span><span id="mechanism-timeline-info" data-help="Anzahl Messpunkte und Step-Bereich.">–</span></div>
+          <div class="lab-canvas-wrap" data-help="X = Trainings-Step, Y = Probe-MAE. Farbige Bänder zeigen die Phase; gestrichelte Linien markieren erkannte Sprünge und Meilensteine."><canvas id="mechanism-timeline"></canvas></div>
+          <div id="mechanism-events" class="mechanism-events"></div>
+        </section>
+      </div>
+
+      <div class="analysis-tabpanel" data-analysis-panel="flight">
+        <section id="analysis-flight" class="panel flight-panel">
+          <div class="panel-head"><div><div class="eyebrow">LAYER-FLUG</div><h2>Sieh zu, wie die Klassen auseinanderfliegen</h2></div><div class="lab-actions"><select id="flight-color-mode" class="mini-select" data-help="Farbe der fliegenden Punkte. Standard: Betti b₁ zeigt die Anzahl der Löcher."><option value="b1">Betti b₁ · Löcher</option><option value="b2">Betti b₂ · Hohlräume</option><option value="b0">Betti b₀</option><option value="error">Fehler</option><option value="margin">Margin</option><option value="structure">Struktur</option></select><span id="flight-status" class="chip-soft">noch nicht gemessen</span><button id="flight-play" class="btn btn-ghost" type="button" data-help="Startet oder pausiert die Animation durch alle Layer.">Pause</button></div></div>
+          <div class="flight-layout">
+            <div class="flight-stage-wrap" data-help="3D-PCA-Frames aller Layer, rotations- und skalierungsaligned. Die Punkte interpolieren weich zwischen den Schichten."><canvas id="flight-canvas"></canvas><div id="flight-empty" class="chart-empty">Mechanik messen, um den Flug zu starten.</div><div id="flight-readout" class="flight-readout">–</div></div>
+            <aside class="flight-side">
+              <div class="flight-layer-badge" id="flight-layer">Layer –</div>
+              <div id="flight-metrics" class="flight-metrics">–</div>
+              <div id="flight-separable" class="separability-card">–</div>
+              <div class="flight-scrub-wrap"><input id="flight-scrubber" type="range" min="0" max="1" step="0.001" value="0" data-help="Zieht durch die Layer. Links = Input/Encoder, rechts = Output." /><div class="flight-scrub-labels"><span>Input</span><span>Output</span></div></div>
+              <label class="flight-speed"><span>Tempo</span><input id="flight-speed" type="range" min="0.15" max="1.5" step="0.05" value="0.45" data-help="Geschwindigkeit der Layer-Animation." /></label>
+              <label class="tool"><input id="flight-spin" type="checkbox" checked /><span>3D drehen</span></label>
+              <div id="flight-color-legend" class="color-legend"></div>
+              <details class="method-details"><summary>Was passiert hier?</summary><p>Jeder Frame ist eine PCA der Aktivierungen einer Schicht. Aufeinanderfolgende Frames werden per Procrustes gedreht und skaliert, damit der Übergang weich ist. Die Farbe zeigt die gewählte Betti-Bedeutung. Ab der markierten Schicht fällt der Probe-MAE unter die Trennschwelle.</p></details>
+            </aside>
+          </div>
+          <div id="flight-progress" class="flight-progress"></div>
+          <div class="hint-box">Der Flug zeigt keine neue Berechnung: Er benutzt die alignment-normalisierten PCA-Koordinaten und Probe-Metriken aus der Mechanik.</div>
+        </section>
+      </div>
+
+      <div class="analysis-tabpanel" data-analysis-panel="probe">
+        <div id="analysis-focus" class="lab-grid probe-grid">
+          <section class="panel lab-view">
+            <div class="panel-head"><div><div class="eyebrow">PROJEKTION</div><h2 id="analysis-layer-title">PCA der Aktivierungen</h2></div>
+            <div class="lab-head-tools"><label class="tool" data-help="Lässt die 3D-Ansicht langsam rotieren."><input id="analysis-spin" type="checkbox" checked /><span>Spin</span></label><div class="segmented lab-axes" id="analysis-axes" data-help="Wählt die projizierten Achsen. PC1/PC2/PC3 sind die drei Hauptvarianzrichtungen."><button type="button" data-axes="12" class="active">PC1×PC2</button><button type="button" data-axes="13">PC1×PC3</button><button type="button" data-axes="23">PC2×PC3</button><button type="button" data-axes="3d">3D</button></div></div></div>
+            <div class="lab-canvas-wrap tall" data-help="Hover über einen Punkt zeigt Beispiel, Ziel, Vorhersage und Fehler. Klick öffnet das Beispiel. Ziehen dreht/verschiebt die 3D-Ansicht, Mausrad zoomt."><canvas id="analysis-pca"></canvas><div id="analysis-empty" class="chart-empty">Analyse starten …</div><div id="analysis-hover" class="analysis-hover hidden"></div></div>
+            <div class="lab-view-foot"><span id="analysis-explained">–</span><span id="analysis-shape">–</span></div>
+          </section>
+          <section class="panel probe-side">
+            <div class="panel-head"><div><div class="eyebrow">STECKBRIEF</div><h2>Diese Schicht</h2></div><span class="chip-soft" id="analysis-layer-chip">–</span></div>
+            <div class="lab-control-body">
+              <div id="analysis-layer-stats" class="micro" data-help="Mittelwert, Standardabweichung, Norm und Dimension der Aktivierungen dieser Schicht.">–</div>
+              <details class="method-details"><summary>Formeln & Gewichte</summary><div id="analysis-formulas" class="formula-box"></div></details>
+              <details class="method-details"><summary>Was ist die Sonde?</summary><p>Die Sonde projiziert die Aktivierungen des gewählten Layers. Die PCA ist nur eine Visualisierung; die Probe-Metriken im Layer-Tab messen, wie gut die Betti-Zahlen aus dieser Schicht lesbar sind.</p></details>
+              <button id="analysis-export" class="btn btn-ghost btn-wide" type="button" data-help="Exportiert die komplette aktuelle Analyse als JSON.">Analyse als JSON exportieren</button>
+              <button id="analysis-export-png" class="btn btn-ghost btn-wide" type="button" data-help="Exportiert die aktuelle PCA-Projektion als PNG.">Aktuelle Projektion als PNG</button>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div class="analysis-tabpanel" data-analysis-panel="mechanics">
+        <section id="analysis-mechanics" class="panel mechanism-panel">
+          <div class="panel-head"><div><div class="eyebrow">MECHANIK</div><h2>Wie rechnet das Netz?</h2></div><div class="lab-actions"><label class="tool" data-help="Startet Live-Messungen im Schnellmodus, solange trainiert wird."><input id="mechanism-live" type="checkbox" checked /><span>Live</span></label><span id="mechanism-status" class="chip-soft" data-help="Schritt, Anzahl Beispiele, Layer, Qualitätsmodus und Rechenzeit.">nicht berechnet</span><button id="mechanism-refresh" class="btn btn-ghost" type="button" data-help="Misst alle Layer neu. Pausiert wird der Tiefenmodus benutzt.">Mechanik analysieren</button></div></div>
+          <div class="mechanism-body">
+            <div id="mechanism-insight" class="mechanism-insight" data-help="Kurzfazit aus linearen Probes: welche Schicht die beste Gesamtrepräsentation hat und wo b₀/b₁/b₂ lesbar werden.">Lineare Probes, kNN, CKA und effektive Dimension zeigen, in welchem Layer die Betti-Information entsteht.</div>
+            <div class="segmented mechanism-methods" id="mechanism-methods" role="tablist" aria-label="Mechanik-Methoden">
+              <button type="button" role="tab" data-method="linear" class="active" data-help="Lineare Ridge-Probe: liest Betti-Zahlen als lineare Richtung aus jeder Schicht. Zeigt, wo die Information linear lesbar wird.">Linear</button>
+              <button type="button" role="tab" data-method="knn" data-help="kNN-Probe: ähnliche Aktivierungen sollen ähnliche Betti-Zahlen haben. Zeigt lokal/nichtlinear kodierte Information.">kNN</button>
+              <button type="button" role="tab" data-method="cka" data-help="Lineare CKA: Ähnlichkeit zweier Layer-Repräsentationen. Ein Block/Sprung zeigt, wo eine neue Repräsentation entsteht.">CKA</button>
+              <button type="button" role="tab" data-method="dim" data-help="Effektive Dimension und Participation Ratio pro Layer: wie viele Freiheitsgrade die Repräsentation tatsächlich nutzt.">Dimension</button>
+              <button type="button" role="tab" data-method="tda" data-help="Topologische Datenanalyse des gewählten Layers: Vietoris–Rips-Persistenz als Barcode oder Diagramm.">TDA</button>
+              <button type="button" role="tab" data-method="saliency" data-help="Rückprojektion ∂ŷ/∂x: welche Input-Punkte die gewählte Betti-Komponente treiben.">Saliency</button>
+            </div>
+            <div id="mechanism-method-text" class="mechanism-method-text" data-help="Erklärt die aktuell gewählte Methode und was die Messung bedeutet.">Wähle eine Methode.</div>
+
+            <div class="method-panel active" data-method-panel="linear">
+              <div class="method-grid">
+                <div class="lab-canvas-wrap" data-help="X = Layer, Y = CV-MAE. Die gestrichelte Linie ist die Trennschwelle 0,30; darunter ist die Betti-Information linear lesbar."><canvas id="method-linear-canvas"></canvas></div>
+                <div id="method-linear-info" class="method-info"></div>
+              </div>
+              <details class="method-details"><summary>Was zeigt die lineare Probe genau?</summary><p>Für jede Schicht wird ein Ridge-Modell mit Kreuzvalidierung trainiert: Aktivierungen → Betti-Zahlen. Der MAE pro Dimension zeigt, wie viel Information linear zugänglich ist. Die beste Schicht ist nicht automatisch der Output – oft ist die Information vor der letzten Abbildung leichter lesbar.</p></details>
+            </div>
+
+            <div class="method-panel" data-method-panel="knn">
+              <div class="method-grid">
+                <div class="lab-canvas-wrap" data-help="Vergleicht lineare Probe und kNN-Probe pro Layer. Liegt kNN deutlich darunter, ist die Information lokal/nichtlinear kodiert."><canvas id="method-knn-canvas"></canvas></div>
+                <div id="method-knn-info" class="method-info"></div>
+              </div>
+              <details class="method-details"><summary>Was bedeutet kNN hier?</summary><p>Ein kNN-Probe sagt die Betti-Zahlen aus den nächsten Nachbarn in der Aktivierung voraus. Ist kNN besser als linear, liegen die Klassen als lokale Cluster vor; ist linear besser, liegen sie als Richtung im Raum.</p></details>
+            </div>
+
+            <div class="method-panel" data-method-panel="cka">
+              <div class="method-grid">
+                <div class="lab-canvas-wrap" data-help="CKA-Heatmap: Zeilen/Spalten sind Layer; helle Zellen bedeuten ähnliche Repräsentationen. Ein Sprung markiert eine neue Repräsentation."><canvas id="mechanism-cka"></canvas></div>
+                <div id="method-cka-info" class="method-info"></div>
+              </div>
+              <details class="method-details"><summary>Wie lese ich CKA?</summary><p>Lineare CKA misst, wie ähnlich zwei Aktivierungsmatrizen bis auf Rotation/Skalierung sind. Hohe Werte zwischen benachbarten Layern = wenig Repräsentationswechsel. Ein Block mit niedriger Ähnlichkeit zeigt, wo das Netz umbaut.</p></details>
+            </div>
+
+            <div class="method-panel" data-method-panel="dim">
+              <div class="method-grid">
+                <div class="lab-canvas-wrap" data-help="X = Layer, Y = effektive Dimension (lime) und Participation Ratio (cyan). Niedrig = komprimiert; hoch = verteilt."><canvas id="method-dim-canvas"></canvas></div>
+                <div id="method-dim-info" class="method-info"></div>
+              </div>
+              <details class="method-details"><summary>Effektive Dimension</summary><p>Die Participation Ratio und die effektive Rank messen, wie viele Dimensionen die Aktivierungen tatsächlich nutzen. Origami in N Dimensions: Das Netz kann Klassen durch Falten in freie höhere Dimensionen trennen, ohne die Anzahl der Neuronen zu ändern.</p></details>
+            </div>
+
+            <div class="method-panel" data-method-panel="tda">
+              <div class="method-controls">
+                <label class="field"><span>maxdim</span><select id="analysis-maxdim" data-help="Maximale Homologie-Dimension: H0+H1 oder zusätzlich H2. Höher ist teurer."><option value="1">H0 + H1</option><option value="2">H0 + H1 + H2</option></select></label>
+                <label class="slider-row method-slider"><span class="slider-head"><span>TDA ε</span><b id="analysis-eps-val" data-help="Filtrationsradius. Auto = 25%-Quantil der paarweisen Distanzen.">–</b></span><input id="analysis-epsilon" type="range" min="0" max="1" step="0.001" /></label>
+              </div>
+              <div class="method-grid">
+                <div class="lab-canvas-wrap" data-help="Barcode: horizontale Linien sind Persistenz-Intervalle. Farbe = H0/H1/H2. X = ε, Y = Intervall."><canvas id="analysis-barcode"></canvas></div>
+                <div class="method-info">
+                  <div class="lab-actions"><div class="segmented tda-views" id="tda-views" data-help="Barcode oder Persistenz-Diagramm (Birth/Death)."><button type="button" data-view="barcode" class="active">Barcode</button><button type="button" data-view="diagram">Diagramm</button></div><span class="chip-soft" id="analysis-tda-status">–</span></div>
+                  <div class="betti-live" id="analysis-betti"></div>
+                  <div class="tda-dim-legend"><span style="color:#22d3ee"><i style="background:#22d3ee"></i>H0</span><span style="color:#f472b6"><i style="background:#f472b6"></i>H1</span><span style="color:#a3e635"><i style="background:#a3e635"></i>H2</span></div>
+                  <div id="analysis-stats" class="micro"></div>
+                </div>
+              </div>
+              <details class="method-details"><summary>Was bedeutet die TDA hier?</summary><p>Die TDA betrachtet die Punktwolke der Aktivierungen als geometrisches Objekt. Persistente H1-Löcher können auf zyklische Klassenstruktur hinweisen; entscheidend ist, ob die Topologie über Layer stabil bleibt.</p></details>
+            </div>
+
+            <div class="method-panel" data-method-panel="saliency">
+              <div class="method-controls">
+                <label class="field"><span>Saliency für</span><select id="analysis-output" data-help="Für welche Betti-Komponente der Gradient berechnet wird."><option value="0">b₀</option><option value="1" selected>b₁</option><option value="2">b₂</option></select></label>
+                <label class="tool" data-help="Dreht die 3D-Rückprojektion langsam."><input id="saliency-spin" type="checkbox" checked /><span>Spin</span></label>
+                <span class="chip-soft" id="analysis-saliency-out">b₁</span>
+              </div>
+              <div class="lab-canvas-wrap saliency-large" data-help="3D-Input-Punkte, Farbe = ∂ŷ/∂x für die gewählte Betti-Komponente, Pfeile = Gradientenrichtung. Ziehen dreht, Mausrad zoomt."><canvas id="analysis-saliency"></canvas></div>
+              <div id="analysis-saliency-legend" class="color-legend"></div>
+              <div class="hint-box" id="analysis-saliency-hint">Farbe = Einfluss der Punkte auf die gewählte Betti-Komponente; Pfeile = Gradientenrichtung. Ziehen = drehen, Mausrad = zoomen.</div>
+              <details class="method-details"><summary>Was sagt Saliency?</summary><p>Saliency ist die Rückprojektion des Output-Gradienten auf die Input-Punkte. Sie zeigt, welche Punkte die Vorhersage stützen – nicht, ob die Vorhersage richtig ist.</p></details>
+            </div>
+
+            <div id="mechanism-atlas" class="mechanism-atlas" data-help="Top-Units pro Betti-Dimension in der besten Schicht. Balkenlänge = |Korrelation|; Farbe = Dimension."></div>
+            <details class="method-details"><summary>Methoden & Quellen</summary><p>Ridge-Probes (Alain &amp; Bengio 2017), kNN-Probes, lineare CKA (Kornblith et al. 2019), effektive Dimension, TDA (Naitzat et al. 2020; Rieck et al. 2019). Probes werden per Kreuzvalidierung auf den Datensatz-Aktivierungen geschätzt.</p></details>
+            <details class="method-details"><summary>Origami in N Dimensions</summary><p>Keup &amp; Helias 2022: Feed-forward-Netze erzeugen Separabilität durch progressives Falten der Datenmanigfaltigkeit in freie höhere Dimensionen. Der Flug-Tab zeigt diese Faltungen; die effektive Dimension zeigt die freien Dimensionen; TDA zeigt die Topologie der Aktivierungsräume.</p></details>
           </div>
         </section>
       </div>
-      <section class="panel">
-        <div class="panel-head"><div><div class="eyebrow">RÜCKPROJEKTION</div><h2>Saliency ∂ŷ/∂x</h2></div><div class="lab-actions"><label class="tool"><input id="saliency-spin" type="checkbox" checked /><span>Spin</span></label><span class="chip-soft" id="analysis-saliency-out">b₁</span></div></div>
-        <div class="lab-canvas-wrap short"><canvas id="analysis-saliency"></canvas></div>
-        <div class="hint-box" id="analysis-saliency-hint">Farbe = Einfluss der Punkte auf die gewählte Betti-Komponente; Pfeile = Gradientenrichtung. Ziehen = drehen, Mausrad = zoomen.</div>
-      </section>
 
-      <section id="analysis-errors" class="panel confusion-panel">
-        <div class="panel-head"><div><div class="eyebrow">KONFUSION · DATENSATZ</div><h2>Richtig / falsch pro Betti-Dimension</h2></div><div class="chip-soft" id="confusion-exact">–</div></div>
-        <div class="confusion-explain">Drei Matrizen für b₀/b₁/b₂. Zeilen = wahrer Wert, Spalten = vorhergesagter Wert. Die Zahlen sind Betti-Zahlen (Anzahl Komponenten/Löcher/Hohlräume), nicht Koordinaten oder Raumdimensionen.</div>
-        <div id="confusion-grid" class="confusion-grid"></div>
-        <div class="error-explorer">
-          <div class="error-tools">
-            <div><div class="eyebrow">FEHLER-EXPLORER</div><span id="error-filter-label" class="error-filter-label">Top-Fehler im aktuellen Buffer</span></div>
-            <div class="lab-actions"><div class="segmented error-modes" id="error-modes"><button type="button" data-mode="errors" class="active">Fehler</button><button type="button" data-mode="all">Alle</button><button type="button" data-mode="correct">Richtige</button></div><button id="error-clear" class="mini-toggle" type="button">Filter löschen</button></div>
+      <div class="analysis-tabpanel" data-analysis-panel="circuit">
+        <section id="analysis-circuit" class="panel circuit-panel">
+          <div class="panel-head"><div><div class="eyebrow">CIRCUIT-DETECTION</div><h2>Der Schaltkreis, der sich bildet</h2></div><div class="lab-actions"><label class="field inline-field"><span>Dimension</span><select id="circuit-dim" data-help="Welche Betti-Zielgröße der Circuit tragen soll."><option value="0">b₀ · Komponenten</option><option value="1" selected>b₁ · Löcher</option><option value="2">b₂ · Hohlräume</option></select></label><button id="circuit-play" class="btn btn-ghost" type="button" data-help="Startet eine Reveal-Animation von der ersten bis zur letzten Schicht.">Reveal</button><span id="circuit-status" class="chip-soft">noch nicht gemessen</span></div></div>
+          <div class="circuit-layout">
+            <div class="circuit-stage-wrap" data-help="Jeder Punkt ist eine Unit; Farbe = Korrelation zur Ziel-Betti-Zahl. Kanten sind echte Gewichte zwischen ausgewählten Units. Von links nach rechts = Input → Output."><canvas id="circuit-canvas"></canvas><div id="circuit-empty" class="chart-empty">Mechanik messen, um den Circuit zu sehen.</div></div>
+            <aside class="circuit-side">
+              <div id="circuit-insight" class="separability-card" data-help="Zeigt, ab welcher Schicht eine starke Korrelation zur Zielgröße auftritt und wie viele Units/Kanten beteiligt sind.">–</div>
+              <div id="circuit-legend" class="color-legend"></div>
+              <div id="circuit-nodes" class="circuit-nodes"></div>
+              <details class="method-details"><summary>Wie wird der Circuit gefunden?</summary><p>Für jede Dense-Schicht werden die Units mit der stärksten absoluten Korrelation zur gewählten Betti-Dimension gewählt. Zwischen aufeinanderfolgenden Schichten werden die echten Gewichte dieser Units als Kanten gezeichnet. Das ist ein kleiner, prüfbarer Circuit – kein vollständiges Netzwerk-Attributionsdiagramm.</p></details>
+            </aside>
           </div>
-          <div id="analysis-error-list" class="error-list"><div class="empty-small">Noch keine Vorhersagen – Training starten.</div></div>
-        </div>
-      </section>
-      <section id="analysis-mechanics" class="panel mechanism-panel">
-        <div class="panel-head"><div><div class="eyebrow">MECHANIK</div><h2>Wie rechnet das Netz?</h2></div><div class="lab-actions"><label class="tool"><input id="mechanism-live" type="checkbox" checked /><span>Live</span></label><span id="mechanism-status" class="chip-soft">nicht berechnet</span><button id="mechanism-refresh" class="btn btn-ghost" type="button">Mechanik analysieren</button></div></div>
-        <div class="mechanism-body">
-          <div id="mechanism-insight" class="mechanism-insight">Lineare Probes, kNN, CKA und effektive Dimension zeigen, in welchem Layer die Betti-Information entsteht.</div>
-          <div class="segmented mechanism-methods" id="mechanism-methods">
-            <button type="button" data-method="linear" class="active">Linear-Probe</button>
-            <button type="button" data-method="knn">kNN-Probe</button>
-            <button type="button" data-method="cka">CKA</button>
-            <button type="button" data-method="dim">Dimension</button>
-            <button type="button" data-method="tda">TDA</button>
-            <button type="button" data-method="saliency">Saliency</button>
+          <div class="hint-box">Circuit = ausgewählte Units + echte Gewichte. Die Reveal-Animation zeigt, wie die Verbindungen von Schicht zu Schicht sichtbar werden. Klick auf einen Layer-Knoten öffnet die Sonde.</div>
+        </section>
+      </div>
+
+      <div class="analysis-tabpanel" data-analysis-panel="errors">
+        <section id="analysis-errors" class="panel confusion-panel">
+          <div class="panel-head"><div><div class="eyebrow">KONFUSION · DATENSATZ</div><h2>Richtig / falsch pro Betti-Dimension</h2></div><div class="chip-soft" id="confusion-exact" data-help="Anteil komplett korrekter Betti-Vektoren im Buffer.">–</div></div>
+          <div class="confusion-explain">Drei Matrizen für b₀/b₁/b₂. Zeilen = wahrer Wert, Spalten = vorhergesagter Wert. Klick auf eine belegte Zelle filtert die Beispiele darunter. Werte über 3 sind Betti-Zahlen, keine Raumdimensionen.</div>
+          <div id="confusion-grid" class="confusion-grid"></div>
+          <div class="error-explorer">
+            <div class="error-tools">
+              <div><div class="eyebrow">FEHLER-EXPLORER</div><span id="error-filter-label" class="error-filter-label">Top-Fehler im aktuellen Buffer</span></div>
+              <div class="lab-actions"><div class="segmented error-modes" id="error-modes" data-help="Filtert die Liste nach Fehlern, allen oder richtigen Beispielen."><button type="button" data-mode="errors" class="active">Fehler</button><button type="button" data-mode="all">Alle</button><button type="button" data-mode="correct">Richtige</button></div><button id="error-clear" class="mini-toggle" type="button">Filter löschen</button></div>
+            </div>
+            <div id="analysis-error-list" class="error-list"><div class="empty-small">Noch keine Vorhersagen – Training starten.</div></div>
           </div>
-          <div id="mechanism-method-text" class="mechanism-method-text">Wähle eine Methode, um die aktuelle Messung am Beispiel zu erklären.</div>
-          <div class="mechanism-journey-head"><span>LAYER-REISE · PCA 2D</span><span>so faltet das Netz den Raum</span></div>
-          <div id="mechanism-journey" class="mechanism-journey"></div>
-          <div class="mechanism-grid">
-            <div class="lab-canvas-wrap short"><canvas id="mechanism-cka"></canvas></div>
-            <div id="mechanism-table" class="mechanism-table"><div class="empty-small">Noch nicht berechnet.</div></div>
-          </div>
-          <div id="mechanism-atlas" class="mechanism-atlas"></div>
-          <div class="mechanism-timeline-head"><span>PROBE-MAE ÜBER TRAINING</span><span id="mechanism-timeline-info">–</span></div>
-          <div class="lab-canvas-wrap short"><canvas id="mechanism-timeline"></canvas></div>
-          <div id="mechanism-events" class="mechanism-events"></div>
-          <div class="hint-box">Methoden: Ridge-Probes (Alain &amp; Bengio 2017), kNN-Probes, lineare CKA (Kornblith et al. 2019), effektive Dimension, TDA (Naitzat et al. 2020; Rieck et al. 2019). Probes werden per Kreuzvalidierung auf den Datensatz-Aktivierungen geschätzt. Live-Probes laufen nur während des Trainings; pausiert werden sie nur manuell gestartet.</div>
-          <div class="hint-box"><b>Origami in N Dimensions</b> (Keup &amp; Helias 2022): Feed-forward-Netze erzeugen Separabilität durch progressives Falten der Datenmanigfaltigkeit in freie höhere Dimensionen; die Layer-Reise zeigt genau diese Faltungen, die effektive Dimension die freien Dimensionen, TDA die Topologie der Aktivierungsräume und Saliency die Rückprojektion auf die Input-Punkte.</div>
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
   </section>
 
@@ -643,6 +761,8 @@
       </div>
     </div>
   </section>
+
+  <div id="analysis-tooltip" class="analysis-tooltip hidden" role="tooltip"></div>
 
   <div id="startup-overlay" class="startup-overlay" aria-live="polite">
     <div class="startup-card">

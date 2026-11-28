@@ -136,6 +136,14 @@ def preview() -> dict:
     return session.preview()
 
 
+@app.get("/api/model/summary")
+def model_summary() -> dict:
+    try:
+        return session.model_summary()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/analysis")
 def analysis(
     sample: int = 0,

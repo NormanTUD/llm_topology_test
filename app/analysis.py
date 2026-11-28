@@ -57,6 +57,130 @@ def _pca3(points: np.ndarray) -> dict[str, Any]:
     }
 
 
+def _align_coords(previous: np.ndarray, current: np.ndarray) -> np.ndarray:
+    """Rotate/reflect + scale a PCA frame onto the previous layer frame."""
+    previous = np.asarray(previous, dtype=np.float64)
+    current = np.asarray(current, dtype=np.float64)
+    n = min(len(previous), len(current))
+    if n < 2 or previous.shape[1] != current.shape[1]:
+        return current
+    a = previous[:n]
+    b = current[:n]
+    try:
+        u, _s, vt = np.linalg.svd(b.T @ a)
+        rot = u @ vt
+        aligned = current @ rot
+        # Scale only, never center-shift: the origin is meaningful in PCA.
+        prev_rms = float(np.sqrt(np.mean(a * a)))
+        curr_rms = float(np.sqrt(np.mean(aligned[:n] * aligned[:n])))
+        if curr_rms > 1e-9 and prev_rms > 1e-9:
+            aligned = aligned * (prev_rms / curr_rms)
+        return aligned
+    except np.linalg.LinAlgError:
+        return current
+
+
+def _circuits(
+    model: "ActivationModel",
+    entries: list[dict[str, Any]],
+    matrices: list[np.ndarray],
+    targets: np.ndarray,
+    top_k: int = 4,
+) -> dict[str, Any]:
+    """Find a small target-specific circuit through the dense head.
+
+    Nodes are units whose activation correlates with one Betti component.
+    Edges are the actual canonical weights between consecutive selected units.
+    This is deliberately small and auditable, not a full attribution graph.
+    """
+    by_id = {item["id"]: (item, matrix) for item, matrix in zip(entries, matrices)}
+    chain: list[tuple[str, np.ndarray, int | None]] = []
+    if model.mode == "deepsets" and "pool" in by_id:
+        chain.append(("pool", by_id["pool"][1], None))
+    elif model.mode != "deepsets" and "input_flat" in by_id:
+        chain.append(("input_flat", by_id["input_flat"][1], None))
+    for idx in range(len(model.head)):
+        lid = "out" if idx == len(model.head) - 1 else f"head{idx}"
+        if lid in by_id:
+            chain.append((lid, by_id[lid][1], idx))
+    if not chain:
+        return {"dimensions": {}, "available": False}
+    targets = np.asarray(targets, dtype=np.float64)
+    yc = targets - targets.mean(axis=0, keepdims=True)
+    ystd = yc.std(axis=0)
+    ystd[ystd < 1e-8] = 1.0
+    corr_by_layer: dict[str, np.ndarray] = {}
+    for lid, matrix, _head_idx in chain:
+        x = _standardize(matrix)
+        corr_by_layer[lid] = (x.T @ yc) / max(1, len(x)) / ystd
+    label_by_id = {item["id"]: item["label"] for item in entries}
+    layers = [
+        {"id": lid, "label": label_by_id.get(lid, lid), "index": pos}
+        for pos, (lid, _matrix, _head_idx) in enumerate(chain)
+    ]
+    dimensions: dict[str, Any] = {}
+    for dim in range(3):
+        nodes = []
+        node_by_layer: dict[str, list[dict[str, Any]]] = {}
+        for pos, (lid, matrix, _head_idx) in enumerate(chain):
+            corr = corr_by_layer[lid][:, dim]
+            if lid == "out":
+                units = [dim]
+            else:
+                k = min(int(top_k), len(corr))
+                units = np.argsort(-np.abs(corr))[:k]
+            for unit in units:
+                unit = int(unit)
+                node = {
+                    "id": f"{lid}:{unit}",
+                    "layer": lid,
+                    "layer_index": pos,
+                    "layer_label": label_by_id.get(lid, lid),
+                    "unit": unit,
+                    "corr": float(corr[unit]),
+                    "is_output": lid == "out",
+                }
+                nodes.append(node)
+                node_by_layer.setdefault(lid, []).append(node)
+        edges = []
+        for pos in range(len(chain) - 1):
+            target_head_idx = chain[pos + 1][2]
+            if target_head_idx is None:
+                continue
+            w, _b = model.head[target_head_idx]
+            for src in node_by_layer.get(chain[pos][0], []):
+                for dst in node_by_layer.get(chain[pos + 1][0], []):
+                    if src["unit"] < w.shape[0] and dst["unit"] < w.shape[1]:
+                        value = float(w[src["unit"], dst["unit"]])
+                        edges.append({
+                            "source": src["id"],
+                            "target": dst["id"],
+                            "weight": value,
+                            "strength": abs(value),
+                        })
+        edges.sort(key=lambda item: item["strength"], reverse=True)
+        edges = edges[:40]
+        max_strength = max([item["strength"] for item in edges], default=1.0) or 1.0
+        for edge in edges:
+            edge["norm"] = float(edge["strength"] / max_strength)
+        emergence = None
+        for pos, layer in enumerate(layers):
+            layer_nodes = [n for n in nodes if n["layer_index"] == pos and not n["is_output"]]
+            if layer_nodes and max(abs(n["corr"]) for n in layer_nodes) >= 0.4:
+                emergence = layer
+                break
+        dimensions[str(dim)] = {
+            "dim": dim,
+            "label": ["b₀", "b₁", "b₂"][dim],
+            "nodes": nodes,
+            "edges": edges,
+            "layers": layers,
+            "emergence_layer": emergence,
+            "max_corr": max([abs(n["corr"]) for n in nodes], default=0.0),
+        }
+    return {"available": True, "dimensions": dimensions, "top_k": int(top_k)}
+
+
 def _pairwise(points: np.ndarray) -> np.ndarray:
     diff = points[:, None, :] - points[None, :, :]
     return np.linalg.norm(diff, axis=2)
