@@ -61,7 +61,8 @@
   </header>
 
   <nav class="tabbar" aria-label="Bereiche">
-    <button class="tab-btn active" data-tab="data">Data</button>
+    <button class="tab-btn active" data-tab="start">Start</button>
+    <button class="tab-btn" data-tab="data">Data</button>
     <button class="tab-btn" data-tab="model">Model</button>
     <button class="tab-btn" data-tab="train">Training</button>
     <button class="tab-btn" data-tab="test">Unseen-Test</button>
@@ -79,6 +80,8 @@
     <div class="hyper-note">Architektur im <b>Model</b>-Tab · Daten im <b>Data</b>-Tab</div>
   </div>
 
+  <div class="type-legend" id="type-legend"></div>
+
   <div id="tab-train" class="tab-panel">
   <main class="layout train-layout">
 
@@ -87,7 +90,8 @@
       <div class="stage-head">
         <div><div class="eyebrow">LIVE-PUNKTWOLKE</div><h2 id="sample-title">Aktuelle Probe</h2></div>
         <div class="stage-tools">
-          <label class="tool"><input id="view-rotate" type="checkbox" checked /><span>Auto-Rotate</span></label>
+          <label class="tool"><input id="view-rotate" type="checkbox" checked /><span>Drehen</span></label>
+          <label class="tool"><input id="view-freeze" type="checkbox" /><span>Einfrieren</span></label>
           <label class="tool"><input id="view-grid" type="checkbox" checked /><span>Grid</span></label>
           <label class="tool tool-slider"><span>Punkte</span><input id="view-glow" type="range" min="0.6" max="2.6" step="0.1" value="1.25" /></label>
         </div>
@@ -212,7 +216,32 @@
   </main>
   </div>
 
-  <section id="tab-data" class="tab-panel active">
+  <section id="tab-start" class="tab-panel active">
+    <div class="start-page">
+      <div class="start-hero">
+        <div class="start-copy">
+          <div class="eyebrow">TOPOLOGIE-LABOR</div>
+          <h1>Formen rein.<br><span>Betti raus.</span></h1>
+          <p>Wähle ein Datenset, schau dir die erzeugten Räume an und trainiere ein Netz, das lernt, Tori, Knoten und ihre Betti-Zahlen zu lesen.</p>
+          <div class="start-actions">
+            <button id="start-open-data" class="btn btn-ghost" type="button">Freie Konfiguration</button>
+            <span class="chip-soft">Kein Autostart · du drückst selbst auf Start</span>
+          </div>
+        </div>
+        <div class="start-visual" aria-hidden="true">
+          <div class="start-ring start-ring-a"></div>
+          <div class="start-ring start-ring-b"></div>
+          <div class="start-ring start-ring-c"></div>
+          <div class="start-core"></div>
+          <span class="start-label">S¹ · S² · T² · Tⁿ</span>
+        </div>
+      </div>
+      <div class="start-section-head"><span>INTERESSANTE DATENSETS</span><span class="micro">1 Klick · laden · direkt zum Training-Tab</span></div>
+      <div id="start-presets" class="start-presets"></div>
+    </div>
+  </section>
+
+  <section id="tab-data" class="tab-panel">
     <div class="data-page">
       <div class="lab-title"><div><div class="eyebrow">DATEN</div><h1>Daten &amp; Formen</h1></div><div class="chip-soft">Presets, Formen, Augmentierung</div></div>
           <aside class="panel controls data-controls">
@@ -422,7 +451,8 @@
           </div>
         </section>
         <section class="panel lab-view">
-          <div class="panel-head"><div><div class="eyebrow">PROJEKTION</div><h2 id="analysis-layer-title">PCA der Aktivierungen</h2></div><div class="segmented lab-axes" id="analysis-axes"><button type="button" data-axes="12" class="active">PC1×PC2</button><button type="button" data-axes="13">PC1×PC3</button><button type="button" data-axes="23">PC2×PC3</button></div></div>
+          <div class="panel-head"><div><div class="eyebrow">PROJEKTION</div><h2 id="analysis-layer-title">PCA der Aktivierungen</h2></div>
+          <div class="lab-head-tools"><label class="tool"><input id="analysis-spin" type="checkbox" checked /><span>Spin</span></label><div class="segmented lab-axes" id="analysis-axes"><button type="button" data-axes="12" class="active">PC1×PC2</button><button type="button" data-axes="13">PC1×PC3</button><button type="button" data-axes="23">PC2×PC3</button><button type="button" data-axes="3d">3D</button></div></div></div>
           <div class="lab-canvas-wrap"><canvas id="analysis-pca"></canvas><div id="analysis-empty" class="chart-empty">Analyse starten …</div></div>
           <div class="lab-view-foot"><span id="analysis-explained">–</span><span id="analysis-shape">–</span></div>
         </section>
@@ -438,9 +468,9 @@
         </section>
       </div>
       <section class="panel">
-        <div class="panel-head"><div><div class="eyebrow">RÜCKPROJEKTION</div><h2>Saliency ∂ŷ/∂x</h2></div><div class="chip-soft" id="analysis-saliency-out">b₁</div></div>
+        <div class="panel-head"><div><div class="eyebrow">RÜCKPROJEKTION</div><h2>Saliency ∂ŷ/∂x</h2></div><div class="lab-actions"><label class="tool"><input id="saliency-spin" type="checkbox" checked /><span>Spin</span></label><span class="chip-soft" id="analysis-saliency-out">b₁</span></div></div>
         <div class="lab-canvas-wrap short"><canvas id="analysis-saliency"></canvas></div>
-        <div class="hint-box" id="analysis-saliency-hint">Farbe = Einfluss der Punkte auf die gewählte Betti-Komponente; Pfeile = Gradientenrichtung.</div>
+        <div class="hint-box" id="analysis-saliency-hint">Farbe = Einfluss der Punkte auf die gewählte Betti-Komponente; Pfeile = Gradientenrichtung. Ziehen = drehen, Mausrad = zoomen.</div>
       </section>
 
       <section class="panel mechanism-panel">
@@ -456,6 +486,8 @@
             <button type="button" data-method="saliency">Saliency</button>
           </div>
           <div id="mechanism-method-text" class="mechanism-method-text">Wähle eine Methode, um die aktuelle Messung am Beispiel zu erklären.</div>
+          <div class="mechanism-journey-head"><span>LAYER-REISE · PCA 2D</span><span>so faltet das Netz den Raum</span></div>
+          <div id="mechanism-journey" class="mechanism-journey"></div>
           <div class="mechanism-grid">
             <div class="lab-canvas-wrap short"><canvas id="mechanism-cka"></canvas></div>
             <div id="mechanism-table" class="mechanism-table"><div class="empty-small">Noch nicht berechnet.</div></div>
@@ -465,6 +497,7 @@
           <div class="lab-canvas-wrap short"><canvas id="mechanism-timeline"></canvas></div>
           <div id="mechanism-events" class="mechanism-events"></div>
           <div class="hint-box">Methoden: Ridge-Probes (Alain &amp; Bengio 2017), kNN-Probes, lineare CKA (Kornblith et al. 2019), effektive Dimension, TDA (Naitzat et al. 2020; Rieck et al. 2019). Probes werden per Kreuzvalidierung auf den Datensatz-Aktivierungen geschätzt. Live-Probes laufen nur während des Trainings; pausiert werden sie nur manuell gestartet.</div>
+          <div class="hint-box"><b>Origami in N Dimensions</b> (Keup &amp; Helias 2022): Feed-forward-Netze erzeugen Separabilität durch progressives Falten der Datenmanigfaltigkeit in freie höhere Dimensionen; die Layer-Reise zeigt genau diese Faltungen, die effektive Dimension die freien Dimensionen, TDA die Topologie der Aktivierungsräume und Saliency die Rückprojektion auf die Input-Punkte.</div>
         </div>
       </section>
     </div>

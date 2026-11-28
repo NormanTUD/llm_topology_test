@@ -8,6 +8,11 @@ const PALETTE = [
   "#22d3ee", "#f472b6", "#a3e635", "#fbbf24", "#a78bfa",
   "#fb7185", "#34d399", "#60a5fa", "#f97316", "#e879f9",
 ];
+const TYPE_COLORS = {
+  circle: "#22d3ee", sphere: "#fbbf24", torus: "#f472b6", ntorus: "#a78bfa",
+  cylinder: "#a3e635", trefoil: "#fb923c", mobius: "#60a5fa",
+};
+
 const ACT_LABELS = {
   relu: "ReLU", leaky_relu: "Leaky ReLU", tanh: "Tanh", gelu: "GELU",
   silu: "SiLU", sigmoid: "Sigmoid", sin: "Sin",
@@ -200,9 +205,11 @@ const state = {
   startupVisible: false,
   startupBegan: 0,
   startupToken: 0,
-  activeTab: "data",
+  activeTab: "start",
   analysis: {
     data: null, catalog: null, loading: false, last: 0, axes: "12",
+    orbit: { yaw: 0.7, pitch: -0.35, zoom: 1 },
+    saliencyOrbit: { yaw: 0.7, pitch: -0.35, zoom: 1 },
     epsilon: null, sample: 0, source: "examples", layer: null,
     maxdim: 1, output: 1, auto: true,
   },
@@ -215,6 +222,7 @@ const state = {
   mechanismLive: true,
   mechanismLast: 0,
   pauseRequested: false,
+  freezeView: false,
 };
 
 /* ------------------------------------------------------------- DOM helpers */
@@ -257,6 +265,30 @@ function updateEncoderUI() {
 }
 
 /* --------------------------------------------------------------- form fill */
+function typeColor(kind) {
+  return TYPE_COLORS[kind] || PALETTE[0];
+}
+
+function typeShort(kind) {
+  return state.shapes?.specs?.[kind]?.short || kind;
+}
+
+function typeLabel(kind) {
+  return state.shapes?.specs?.[kind]?.label || kind;
+}
+
+function renderTypeLegend() {
+  const el = $("#type-legend");
+  if (!el || !state.config) return;
+  const kinds = [];
+  for (const row of state.config.data.composition || []) {
+    if (!kinds.includes(row.type)) kinds.push(row.type);
+  }
+  if (!kinds.length) { el.innerHTML = ""; return; }
+  el.innerHTML = `<span class="type-legend-title">FARBEN DER STRUKTUREN</span>` +
+    kinds.map((kind) => `<span class="legend-type" style="color:${typeColor(kind)}" title="${esc(typeLabel(kind))}"><i style="background:${typeColor(kind)}"></i><b>${esc(typeShort(kind))}</b></span>`).join("");
+}
+
 function shapeOptions() {
   const order = state.shapes?.order || [];
   const specs = state.shapes?.specs || {};
@@ -371,6 +403,7 @@ function updateCompSummary() {
   } else {
     el.textContent = `${minTotal}–${maxTotal} Instanzen · Betti variiert mit der Probe.`;
   }
+  renderTypeLegend();
 }
 
 function hydrateForm() {
@@ -415,6 +448,7 @@ function hydrateForm() {
   updateInDim();
   updateAutoMixUI();
   updateCompSummary();
+  renderTypeLegend();
   $("#m-train-sub").textContent = cfg.train.loss.toUpperCase();
   $("#m-val-sub").textContent = `alle ${cfg.train.val_every}`;
 }
@@ -522,7 +556,31 @@ function buildPresets() {
   `).join("");
 }
 
-async function applyPreset(id) {
+function presetSummary(preset) {
+  const counts = new Map();
+  for (const row of preset.data.composition || []) {
+    const label = typeShort(row.type);
+    const count = row.count_min === row.count_max ? String(row.count_min) : `${row.count_min}–${row.count_max}`;
+    counts.set(label, `${count}× ${label}`);
+  }
+  return [...counts.values()].join(" · ");
+}
+
+function buildStartPresets() {
+  const grid = $("#start-presets");
+  if (!grid) return;
+  grid.innerHTML = PRESETS.map((preset) => {
+    const kinds = [...new Set((preset.data.composition || []).map((row) => row.type))];
+    return `<button class="start-card" type="button" data-id="${preset.id}">
+      <div class="start-card-top"><span class="start-dots">${kinds.map((kind) => `<i class="start-dot" style="background:${typeColor(kind)};color:${typeColor(kind)}"></i>`).join("")}</span><strong>${esc(preset.label)}</strong></div>
+      <p>${esc(preset.hint)}</p>
+      <div class="start-card-meta">${esc(presetSummary(preset))}</div>
+      <span class="start-card-go">→ Training</span>
+    </button>`;
+  }).join("");
+}
+
+async function applyPreset(id, options = {}) {
   const preset = PRESETS.find((entry) => entry.id === id);
   if (!preset || !state.config) return;
   const cfg = JSON.parse(JSON.stringify(state.config));
@@ -531,25 +589,25 @@ async function applyPreset(id) {
   state.activePreset = id;
   hydrateForm();
   buildPresets();
-  activateTab("train");
-  const startupBegan = performance.now();
-  beginStartup("model", `Datenset „${preset.label}“ wird geladen …`);
   try {
     await saveConfig(cfg);
-    state.history = [];
-    state.lastStep = -1;
-    state.logs = [];
-    state.focusSlot = null;
-    const reset = await api("/api/session/reset", {});
-    applySnapshot(reset);
-    beginStartup("model", "Training wird gestartet …");
-    const started = await api("/api/session/start", {});
-    applySnapshot(started);
-    toast(`Datenset „${preset.label}“ geladen · Training läuft`);
+    if (options.reset) {
+      const began = performance.now();
+      beginStartup("model", `Datenset „${preset.label}“ wird vorbereitet …`);
+      const reset = await api("/api/session/reset", {});
+      state.history = [];
+      state.lastStep = -1;
+      state.logs = [];
+      state.focusSlot = null;
+      applySnapshot(reset);
+      renderSampleLog();
+      finishStartup(began);
+    }
+    if (options.goTraining) activateTab("train");
+    toast(`Datenset „${preset.label}“ geladen – Training starten`);
   } catch (err) {
     toast(err.message || "Preset konnte nicht geladen werden", true);
-  } finally {
-    finishStartup(startupBegan);
+    hideStartup();
   }
 }
 
@@ -626,7 +684,7 @@ async function loadModelFile(file) {
 }
 
 /* --------------------------------------------------------------- tabs/lab */
-const TAB_NAMES = ["data", "model", "train", "test", "analysis", "models"];
+const TAB_NAMES = ["start", "data", "model", "train", "test", "analysis", "models"];
 
 function activateTab(name) {
   if (!TAB_NAMES.includes(name)) return;
@@ -694,6 +752,7 @@ async function refreshMechanism() {
 function renderMechanism(data) {
   const insight = $("#mechanism-insight");
   if (insight) insight.innerHTML = esc(data.insight).replace(/\n/g, "<br>");
+  renderMechanismJourney(data);
   const rows = data.rows || [];
   const best = data.best_layer_id;
   const table = $("#mechanism-table");
@@ -1079,6 +1138,122 @@ function renderAnalysis(data) {
   $("#analysis-stats").textContent = `μ=${data.stats.mean.toFixed(3)} · σ=${data.stats.std.toFixed(3)} · ‖A‖=${data.stats.norm.toFixed(2)} · ${tda.available ? `ε=${Number(tda.epsilon).toFixed(4)}` : (tda.reason || "ripser fehlt")}`;
 }
 
+function bindOrbitCanvas(canvas, orbit) {
+  if (!canvas) return;
+  let dragging = false, lastX = 0, lastY = 0;
+  canvas.addEventListener("pointerdown", (ev) => {
+    dragging = true; lastX = ev.clientX; lastY = ev.clientY;
+    try { canvas.setPointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+  });
+  canvas.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    orbit.yaw += (ev.clientX - lastX) * 0.009;
+    orbit.pitch = clamp(orbit.pitch + (ev.clientY - lastY) * 0.009, -1.35, 1.35);
+    lastX = ev.clientX; lastY = ev.clientY;
+  });
+  const stop = () => { dragging = false; };
+  canvas.addEventListener("pointerup", stop);
+  canvas.addEventListener("pointercancel", stop);
+  canvas.addEventListener("pointerleave", stop);
+  canvas.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    orbit.zoom = clamp(orbit.zoom * Math.exp(-ev.deltaY * 0.0012), 0.55, 2.8);
+  }, { passive: false });
+}
+
+function projectOrbit(point, orbit, w, h, scale = 0.72) {
+  const [x, y, z] = point;
+  const cy = Math.cos(orbit.yaw), sy = Math.sin(orbit.yaw);
+  const cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
+  const x1 = x * cy - z * sy;
+  const z1 = x * sy + z * cy;
+  const y1 = y * cp - z1 * sp;
+  const z2 = y * sp + z1 * cp;
+  const persp = 1 / Math.max(0.55, 3.15 - z2 * 0.8);
+  const base = Math.min(w, h) * scale * orbit.zoom;
+  return [w / 2 + x1 * base * persp, h / 2 - y1 * base * persp, z2, persp];
+}
+
+function analysisPointColor(data, idx) {
+  if (Array.isArray(data.example_preds) && data.example_preds[idx]) {
+    const value = data.example_preds[idx][data.saliency?.output_index ?? 1] || 0;
+    return PALETTE[Math.round(clamp(value / Math.max(1, ...data.example_preds.map((row) => row[data.saliency?.output_index ?? 1] || 0)), 0, 1) * (PALETTE.length - 1)) % PALETTE.length];
+  }
+  if (data.source === "points" && Array.isArray(data.input_labels)) {
+    return PALETTE[data.input_labels[idx] % PALETTE.length];
+  }
+  return PALETTE[idx % PALETTE.length];
+}
+
+function drawAnalysisPCA3D(data) {
+  const canvas = $("#analysis-pca");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const coords = data.pca?.coords || [];
+  if (!coords.length) return;
+  const orbit = state.analysis.orbit;
+  const radius = Math.max(1e-6, ...coords.map((p) => Math.max(Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]))));
+  const normalized = coords.map((p) => [p[0] / radius, p[1] / radius, p[2] / radius]);
+  ctx.save();
+  ctx.strokeStyle = "rgba(34,211,238,0.1)";
+  ctx.lineWidth = 1;
+  const origin = projectOrbit([0, 0, 0], orbit, w, h);
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]].forEach((axis) => {
+    const end = projectOrbit(axis, orbit, w, h);
+    ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(end[0], end[1]); ctx.stroke();
+  });
+  const pts = normalized.map((p, idx) => {
+    const q = projectOrbit(p, orbit, w, h);
+    return { x: q[0], y: q[1], z: q[2], persp: q[3], idx };
+  }).sort((a, b) => a.z - b.z);
+  ctx.globalCompositeOperation = "lighter";
+  for (const point of pts) {
+    const sprite = pointSprite(analysisPointColor(data, point.idx));
+    const r = Math.max(1.3, Math.min(w, h) * 0.009 * point.persp * 2.2);
+    ctx.globalAlpha = clamp(0.35 + 0.65 * (1 - (point.z + 1.4) / 2.8), 0.2, 1);
+    ctx.drawImage(sprite, point.x - r, point.y - r, r * 2, r * 2);
+  }
+  ctx.restore();
+}
+
+function renderMechanismJourney(data) {
+  const wrap = $("#mechanism-journey");
+  if (!wrap || !data?.journey?.length) return;
+  const targets = data.targets || [];
+  wrap.innerHTML = data.journey.map((entry) => `<div class="journey-card" data-layer="${esc(entry.id)}" title="Layer ${esc(entry.label)} · Klick für Detailansicht"><canvas data-layer="${esc(entry.id)}"></canvas><b>${esc(entry.label)}</b><small>${entry.shape.join("×")} · PC ${(100 * entry.explained[0]).toFixed(0)}%</small></div>`).join("");
+  $$("#mechanism-journey canvas").forEach((canvas) => {
+    const entry = data.journey.find((item) => item.id === canvas.dataset.layer);
+    if (!entry) return;
+    const { ctx, w, h } = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    const xs = entry.coords.map((p) => p[0]);
+    const ys = entry.coords.map((p) => p[1]);
+    let minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    if (minX === maxX) { minX -= 1; maxX += 1; }
+    if (minY === maxY) { minY -= 1; maxY += 1; }
+    const pad = 8;
+    const sx = (v) => pad + ((v - minX) / (maxX - minX)) * (w - 2 * pad);
+    const sy = (v) => h - pad - ((v - minY) / (maxY - minY)) * (h - 2 * pad);
+    const b1max = Math.max(1, ...targets.map((t) => t[1] || 0));
+    ctx.save(); ctx.globalCompositeOperation = "lighter";
+    entry.coords.forEach((p, idx) => {
+      const t = clamp((targets[idx]?.[1] || 0) / b1max, 0, 1);
+      const sprite = pointSprite(PALETTE[Math.round(t * (PALETTE.length - 1))]);
+      ctx.globalAlpha = 0.8;
+      ctx.drawImage(sprite, sx(p[0]) - 3, sy(p[1]) - 3, 6, 6);
+    });
+    ctx.restore();
+  });
+  $$("#mechanism-journey .journey-card").forEach((card) => card.addEventListener("click", () => {
+    state.analysis.source = "examples";
+    state.analysis.layer = card.dataset.layer;
+    state.analysis.epsilon = null;
+    refreshAnalysis(true);
+    document.querySelector(".lab-grid")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+}
+
 function renderAnalysisPCA(data) {
   const canvas = $("#analysis-pca");
   if (!canvas) return;
@@ -1087,6 +1262,7 @@ function renderAnalysisPCA(data) {
   const coords = data.pca.coords || [];
   if (!coords.length) return;
   const axes = state.analysis.axes;
+  if (axes === "3d") { drawAnalysisPCA3D(data); return; }
   const ix = axes === "23" ? 1 : 0;
   const iy = axes === "12" ? 1 : 2;
   const xs = coords.map((p) => p[ix]);
@@ -1177,14 +1353,11 @@ function renderAnalysisSaliency(data) {
   const importance = data.saliency?.importance || [];
   const vectors = data.saliency?.vectors || [];
   if (!points.length) return;
-  const base = Math.min(w, h);
-  const yaw = 0.7, pitch = -0.35, cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const orbit = state.analysis.saliencyOrbit;
   const maxImp = Math.max(1e-9, ...importance);
   const project = (x, y, z) => {
-    const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
-    const y1 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
-    const persp = 1 / Math.max(0.55, 3.15 - z2 * 0.8);
-    return [w / 2 + x1 * base * 0.68 * persp, h / 2 - y1 * base * 0.68 * persp, z2];
+    const p = projectOrbit([x, y, z], orbit, w, h, 0.68);
+    return [p[0], p[1], p[2]];
   };
   const projected = points.map((p, idx) => ({ p: project(p[0], p[1], p[2]), idx }));
   projected.sort((a, b) => a.p[2] - b.p[2]);
@@ -1226,6 +1399,8 @@ function renderAnalysisFormulas(data) {
 }
 
 function bindAnalysisControls() {
+  bindOrbitCanvas($("#analysis-pca"), state.analysis.orbit);
+  bindOrbitCanvas($("#analysis-saliency"), state.analysis.saliencyOrbit);
   $("#analysis-source").addEventListener("change", () => {
     state.analysis.source = $("#analysis-source").value;
     state.analysis.layer = null;
@@ -1662,6 +1837,9 @@ function bindControls() {
     }
     const startupBegan = performance.now();
     state.pauseRequested = false;
+    state.freezeView = false;
+    const freeze = $("#view-freeze");
+    if (freeze) freeze.checked = false;
     activateTab("train");
     beginStartup("model", "Training wird vorbereitet …");
     try {
@@ -1807,14 +1985,20 @@ function bindControls() {
   $("#btn-batch-live").addEventListener("click", focusLive);
   $("#preset-grid").addEventListener("click", (ev) => {
     const btn = ev.target.closest(".preset-btn");
-    if (btn) applyPreset(btn.dataset.id);
+    if (btn) applyPreset(btn.dataset.id, { goTraining: false, reset: false });
   });
+  $("#start-presets")?.addEventListener("click", (ev) => {
+    const card = ev.target.closest(".start-card");
+    if (card) applyPreset(card.dataset.id, { goTraining: true, reset: true });
+  });
+  $("#start-open-data")?.addEventListener("click", () => activateTab("data"));
   $("#batch-grid").addEventListener("click", (ev) => {
     const card = ev.target.closest(".batch-card");
     if (!card) return;
     focusSlot(toInt(card.dataset.slot, 0));
   });
   buildPresets();
+  buildStartPresets();
   bindTabs();
   bindAnalysisControls();
   bindTestControls();
@@ -1823,6 +2007,11 @@ function bindControls() {
 
   $("#view-rotate").addEventListener("change", (ev) => {
     setViewerAutoRotate(ev.target.checked);
+  });
+  $("#view-freeze")?.addEventListener("change", (ev) => {
+    state.freezeView = ev.target.checked;
+    if (!state.freezeView && state.activeTab === "train") activateTab("train");
+    toast(state.freezeView ? "Ansicht eingefroren" : "Ansicht folgt wieder dem Training", false, 1400);
   });
   $("#view-grid").addEventListener("change", (ev) => {
     setViewerGrid(ev.target.checked);
@@ -2013,7 +2202,7 @@ function applySnapshot(snapshot, opts = {}) {
     state.focusSlot = null;
   }
   const trainVisible = state.activeTab === "train";
-  if (trainVisible) {
+  if (trainVisible && !state.freezeView) {
     renderDataset(state.datasetCache, snapshot);
     let hero = snapshot.sample;
     let allowLog = true;
@@ -2188,7 +2377,7 @@ function renderChips(composition) {
     return;
   }
   wrap.innerHTML = composition.map((c) => {
-    const color = PALETTE[(c.index || 0) % PALETTE.length];
+    const color = typeColor(c.kind);
     const mode = c.mode === "volume" ? "vol" : "fl";
     const short = c.kind === "ntorus"
       ? `n-T${c.n === 1 ? "¹" : "²"}`
@@ -2398,19 +2587,22 @@ function drawMiniSample(canvas, sample) {
     const z2 = y * sp + z1 * cp;
     const persp = 1.0 / Math.max(0.55, cam - z2 * 0.8);
     const scale = base * 0.68 * persp;
+    const label = sample.labels?.[i] ?? 0;
+    const kind = sample.composition?.[label]?.kind;
     projected[i] = {
       x: cx + x1 * scale,
       y: cy - y1 * scale,
       z: z2,
       persp,
-      lab: sample.labels?.[i] ?? 0,
+      lab: label,
+      color: typeColor(kind),
     };
   }
   projected.sort((a, b) => a.z - b.z);
   ctx.save();
   ctx.globalCompositeOperation = "lighter";
   for (const point of projected) {
-    const sprite = pointSprite(PALETTE[point.lab % PALETTE.length]);
+    const sprite = pointSprite(point.color || PALETTE[point.lab % PALETTE.length]);
     const radius = Math.max(0.85, base * 0.026 * point.persp * 1.9);
     const alpha = clamp(0.34 + 0.66 * (1 - (point.z + 1.4) / 2.8), 0.2, 1);
     ctx.globalAlpha = alpha;
@@ -2800,7 +2992,10 @@ function initFallbackViewer(container) {
     const projected = new Array(n);
     for (let i = 0; i < n; i++) {
       const p = transform(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2], true);
-      projected[i] = { x: p[0], y: p[1], z: p[2], persp: p[3], lab: labels[i] || 0 };
+      projected[i] = {
+        x: p[0], y: p[1], z: p[2], persp: p[3], lab: labels[i] || 0,
+        color: v.pointColors?.[i] || PALETTE[(labels[i] || 0) % PALETTE.length],
+      };
     }
     projected.sort((a, b) => a.z - b.z);
 
@@ -2808,7 +3003,7 @@ function initFallbackViewer(container) {
     ctx.globalCompositeOperation = "lighter";
     const scale = v.pointScale * v.sizeScale;
     for (const p of projected) {
-      const sprite = pointSprite(PALETTE[p.lab % PALETTE.length]);
+      const sprite = pointSprite(p.color || PALETTE[p.lab % PALETTE.length]);
       const radius = Math.max(1.1, base * 0.012 * scale * p.persp * (1 + v.flash * 0.4) * 2.0);
       const alpha = clamp(0.34 + 0.66 * (1 - (p.z + 1.4) / 2.8), 0.18, 1);
       ctx.globalAlpha = alpha;
@@ -2949,6 +3144,9 @@ function viewerSetSample(sample) {
   viewer.flash = 1.0;
   if (viewer.mode === "2d") {
     viewer.sample = sample;
+    viewer.pointColors = (sample.labels || []).map((label) =>
+      typeColor(sample.composition?.[label]?.kind)
+    );
     viewer.sizeScale = sizeScale;
     return;
   }
@@ -2957,7 +3155,7 @@ function viewerSetSample(sample) {
   const color = new THREE.Color();
   for (let i = 0; i < count; i++) {
     const label = sample.labels?.[i] ?? 0;
-    color.set(PALETTE[label % PALETTE.length]);
+    color.set(typeColor(sample.composition?.[label]?.kind));
     colors[i * 3 + 0] = color.r;
     colors[i * 3 + 1] = color.g;
     colors[i * 3 + 2] = color.b;
@@ -3027,6 +3225,8 @@ function connectWS() {
       state.sampleId = -1;
       state.logs = [];
       hydrateForm();
+      buildPresets();
+      buildStartPresets();
       setBackend(state.backend);
       buildTheory();
       applySnapshot(msg.snapshot, { initial: true });
@@ -3084,6 +3284,15 @@ function loop(now) {
     state.chartDirty = false;
     drawChart();
   }
+  if (state.activeTab === "analysis" && state.analysis.data) {
+    if (state.analysis.axes === "3d") {
+      if ($("#analysis-spin")?.checked) state.analysis.orbit.yaw += 0.006;
+      drawAnalysisPCA3D(state.analysis.data);
+    }
+    const spin = $("#saliency-spin")?.checked;
+    if (spin) state.analysis.saliencyOrbit.yaw += 0.006;
+    renderAnalysisSaliency(state.analysis.data);
+  }
 }
 
 /* -------------------------------------------------------------------- init */
@@ -3099,6 +3308,8 @@ async function init() {
     state.backend = data.backend;
     state.torchAvailable = !!data.torch_available;
     hydrateForm();
+    buildPresets();
+    buildStartPresets();
     setBackend(state.backend);
     buildTheory();
     state.history = Array.isArray(data.history) ? data.history : [];

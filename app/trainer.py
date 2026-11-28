@@ -838,6 +838,21 @@ class TrainingSession:
             matrices.append(matrix)
             labels.append(item["label"])
         cka = _cka_matrix(matrices)
+        journey = []
+        for item, matrix in zip(entries, matrices):
+            projection = _pca3(matrix)
+            journey.append(
+                {
+                    "id": item["id"],
+                    "label": item["label"],
+                    "shape": [int(matrix.shape[0]), int(matrix.shape[1])],
+                    "coords": [
+                        [float(point[0]), float(point[1])]
+                        for point in projection["coords"]
+                    ],
+                    "explained": [float(v) for v in projection["explained"][:2]],
+                }
+            )
         best_by_dim = []
         dim_names = ["b₀", "b₁", "b₂"]
         for dim in range(3):
@@ -871,6 +886,7 @@ class TrainingSession:
             "ok": True,
             "rows": rows,
             "cka": cka,
+            "journey": journey,
             "layer_labels": labels,
             "best_by_dim": best_by_dim,
             "best_layer": best_row["label"],

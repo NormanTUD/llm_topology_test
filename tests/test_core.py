@@ -73,6 +73,27 @@ class TopologyTests(unittest.TestCase):
             kinds = {entry["kind"] for entry in result["composition"]}
             self.assertEqual(kinds, {"circle"})
 
+    def test_ntorus_n_range(self):
+        cfg = DataConfig(
+            composition=[
+                ShapeRow(
+                    type="ntorus", count_min=8, count_max=8,
+                    size_min=0.6, size_max=1.0, mode="surface", n_min=1, n_max=2,
+                )
+            ],
+            n_points=128,
+            dataset_size=20,
+        )
+        seen = set()
+        for seed in range(8):
+            result = generate_sample(cfg, np.random.default_rng(seed), augment=True)
+            ns = [item["n"] for item in result["composition"]]
+            seen.update(ns)
+            self.assertEqual(result["betti"][0], 8.0)
+            self.assertEqual(result["betti"][1], float(sum(ns)))
+            self.assertEqual(result["betti"][2], float(sum(n * (n - 1) // 2 for n in ns)))
+        self.assertEqual(seen, {1, 2})
+
     def test_normalization_and_deformation(self):
         cfg = DataConfig(
             composition=[ShapeRow(type="torus", count_min=2, count_max=2)],
@@ -334,6 +355,8 @@ class TrainerSmokeTest(unittest.TestCase):
         self.assertEqual(len(payload["dataset"]), payload["dataset_total"])
         self.assertGreaterEqual(len(payload["dataset_active"]), 1)
         self.assertLessEqual(len(payload["dataset_active"]), 4)
+        self.assertLessEqual(payload["dataset_total"], cfg.dataset_size)
+        self.assertGreaterEqual(payload["dataset_total"], 1)
         self.assertIn("points", payload["dataset"][0])
         self.assertIn("betti", payload["dataset"][0])
         session.shutdown()

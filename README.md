@@ -52,10 +52,11 @@ python3 run.py --check
 - **Formen kombinieren**: z. B. `3× Kreis` + `1× Torus`, oder Ranges wie
   `1–3× S¹`, `2× S²`, `5× Zylinder`. Pro Zeile lassen sich Anzahl, Größe und
   Oberfläche/Volumen einstellen.
-- **Fester Datensatz**: Standardmäßig werden beim Start **50 Beispiele** der
-  konfigurierten Komposition erzeugt (einstellbar 1–512). Das Training nutzt
-  genau diesen Datensatz; die untere Galerie zeigt alle Beispiele, die aktive
-  Trainings-Batch ist markiert.
+- **Replay-Buffer statt starrem Datensatz**: Jeder Batch erzeugt neue Proben
+  und mischt sie mit gespeicherten. Default: **max. 100 gespeichert**, **20 %
+  neu / 80 % Replay**. Buffer-Max und Neu-Anteil sind live einstellbar; die
+  Galerie zeigt den rollierenden Buffer (neue und aktive Beispiele markiert).
+  Die ersten Schritte füllen den Buffer, danach bleibt das 80/20-Verhältnis.
 - **Auto-Mix**: Bei aktivierter Option wird pro Probe zufällig aus den
   gelisteten Kompositionszeilen gezogen; Anzahlen und Größen variieren innerhalb
   der eingestellten Ranges. Mehr Zeilen ⇒ mehr Vielfalt.
@@ -72,8 +73,18 @@ python3 run.py --check
   Betti-Zahlen.
 - **Datensets per Klick**: zehn Presets, u. a. `T² Solo`, `2× T²`,
   `Betti-Mix` (1–5 T² · 1 T²ⁿ · 2–3 Knoten), `Sphären-Mix`, `Volumen-Trio`,
-  `Stretch-Tori`, `Noisy Tori`, `Auto-Mix` und `Alles gemischt`. Ein Klick
-  lädt die Daten und startet das Training.
+  `Stretch-Tori`, `Noisy Tori`, `Auto-Mix` und `Alles gemischt`. Presets laden
+  nur die Konfiguration; die Startseite wechselt zum Training, aber startet es
+  nicht automatisch.
+- **n-Torus-Range**: n-Torus-Zeilen haben `n von–bis` (in 3D 1–2); jede
+  Instanz zieht ihr n und trägt `b₁=n`, `b₂=C(n,2)` bei.
+- **Farb-Semantik**: Punktwolken, Chips und Miniaturen färben nach
+  **Strukturtyp** (S¹ cyan, S² amber, T² pink, Tⁿ violett, Zylinder lime,
+  Knoten orange, Möbius blau). Die globale Legende oben zeigt die Typen des
+  aktuellen Modells; die Farben bleiben aus jedem 3D-Winkel erkennbar.
+- **Ansicht einfrieren**: `Einfrieren` stoppt das Durchschalten der Beispiele
+  im Viewer/Galerie, während Loss/Steps weiterlaufen; `Drehen` stoppt die
+  3D-Autorotation.
 - **Datensatz-Galerie**: Während des Trainings werden alle Beispiele des
   Datensatzes auf dem Training-Tab angezeigt (bis 64 Miniaturen; bei größeren
   Datensätzen „x von y“). Jede Karte zeigt links die Struktur, rechts
@@ -82,6 +93,9 @@ python3 run.py --check
 - **Training-Diagnose**: „x von y richtig“, Exact-Match, Fehler pro
   Betti-Dimension, die problematischste Dimension, häufigste Verwechslung
   (z. B. „b₁ 2 → 3“) und eine **Konfusionsmatrix über alle Dimensionen**.
+  Achsen: Zeilen = wahrer Betti-Wert, Spalten = vorhergesagter Betti-Wert;
+  Werte > 3 sind Betti-Zahlen (z. B. b₁=7 bedeutet 7 Schleifen), keine
+  Raumdimensionen.
 - **Loss-Hover**: Die Lernkurve zeigt beim Mouseover exakte Werte für Step,
   Train-Loss, Validation-Loss, MAE und Exact-Match.
 - **Sofort-Feedback beim Start**: Spinner-Overlay mit echten Phasen
@@ -91,11 +105,11 @@ python3 run.py --check
   Architektur, Konfiguration, Trainingsverlauf und dem **exakten Datensatz**.
   Funktioniert auch über Backend-Grenzen hinweg (PyTorch ↔ NumPy), da die
   Arrays in kanonischer NumPy-Orientierung gespeichert werden.
-- **Fünf Tabs**: `Training`, `Data`, `Analyse`, `Unseen-Test`, `Modelle`.
-  Beim Start springt die App automatisch auf `Training`. Eine globale
-  Hyperparameter-Leiste (Optimizer, LR, Batch, Loss, Layer, Breite,
-  Aktivierung, Steps/s) bleibt oben sichtbar; die Detail-Konfiguration liegt
-  im `Data`-Tab.
+- **Tabs**: `Start`, `Data`, `Model`, `Training`, `Unseen-Test`, `Analyse`,
+  `Modelle`. Die Startseite lädt interessante Datensets per Klick und wechselt
+  zum Training, **ohne Autostart** – du drückst selbst auf Start. Oben bleiben
+  die Trainings-Hyperparameter (Optimizer, LR, Batch, Loss, Steps/s) sichtbar;
+  Architektur, Daten und Analyse haben eigene Tabs.
 - **Seite statt Mini-Scrollboxen**: Der gesamte Inhalt scrollt natürlich; die
   Datensatz-Galerie, Analyse und Formeln haben keine eigenen vertikalen
   Scroll-Container mehr.
@@ -105,9 +119,10 @@ python3 run.py --check
   Formeln, Gewichts-Statistiken und JSON-Export. Wird nur berechnet, solange
   der Tab sichtbar ist.
 - **Unseen-Test-Tab**: Neue Kompositionen per Syntax (z. B.
-  `1-5 torus, 1 ntorus, 2-3 trefoil`), neuer Seed, analytische Betti-Zahlen,
-  Vorhersagen, Exact/MAE und Konfusionsmatrizen auf nie gesehenen Daten.
-  Die Punktzahl ist durch das trainierte Netz fixiert (Input-Dimension).
+  `1-5 torus, 1 ntorus, 2-3 trefoil`), neuer Seed, default **100 nie gesehene
+  Beispiele**, analytische Betti-Zahlen, Vorhersagen, „x von y richtig“,
+  Exact/MAE und Konfusionsmatrizen. Die Punktzahl ist durch das trainierte
+  Netz fixiert (Input-Dimension).
 - **Validation**: separates Val-Set mit fester Seed-Basis; per Toggle kann es
   dieselbe Augmentierung (Rotation, Streckung, Verzerrung, Rauschen) nutzen.
 - **Netz konfigurieren**: Standard ist ein **DeepSets**-Encoder (gemeinsames
@@ -126,9 +141,14 @@ python3 run.py --check
   der Rest der Analyse funktioniert.
 - **Mechanik-Labor**: Lineare Ridge-Probes, kNN-Probes, lineare CKA zwischen
   Layern, effektive Dimension/Participation Ratio und Unit-Korrelationen
-  (Neuron Atlas). Eine Live-Timeline zeigt Probe-MAE über Training und markiert
-  Sprünge, wenn z. B. b₁ plötzlich linear lesbar wird oder die beste Schicht
-  wechselt. Die Methoden-Chips erklären die aktuelle Messung am Beispiel.
+  (Neuron Atlas). Eine **Layer-Reise** zeigt PCA-2D-Small-Multiples aller
+  Layer (klickbar); die Layer-Sonde bietet zusätzlich **drehbares PCA-3D**
+  (Spin-Toggle) und die Saliency ist ebenfalls 3D dreh-/zoombar. Eine
+  Live-Timeline zeigt Probe-MAE über Training und markiert Sprünge, wenn z. B.
+  b₁ plötzlich linear lesbar wird oder die beste Schicht wechselt. Die
+  Methoden-Chips erklären die aktuelle Messung am Beispiel. Die Origami-
+  Perspektive (Keup & Helias 2022) erklärt die progressiven Faltungen der
+  Datenmanigfaltigkeit in freie Dimensionen.
   Grundlagen: Alain & Bengio 2017 (Probes), Kornblith et al. 2019 (CKA),
   Naitzat et al. 2020 und Rieck et al. 2019 (TDA), Zaheer et al. 2017
   (DeepSets). Für frühe Sprünge Steps/s drosseln. Automatische Probe-Sweeps

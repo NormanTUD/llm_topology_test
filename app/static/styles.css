@@ -1104,3 +1104,49 @@ textarea:focus { border-color: rgba(34, 211, 238, 0.5); box-shadow: 0 0 0 3px rg
 .comp-npair span { font-size: 7.5px; color: var(--dim); text-transform: uppercase; }
 .comp-npair i { font-style: normal; color: var(--dim); font-size: 9px; }
 .comp-npair input { width: 34px; height: 29px; padding: 0 2px; text-align: center; font-size: 10px; }
+
+/* --------------------------------------------------------- type legend */
+.type-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 20px; border-bottom: 1px solid var(--line-soft); background: rgba(3,7,13,.55); font-size: 8px; color: var(--dim); }
+.type-legend-title { font-size: 7.5px; letter-spacing: .2em; text-transform: uppercase; color: rgba(34,211,238,.6); margin-right: 2px; }
+.type-legend .legend-type { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); color: var(--muted); }
+.type-legend .legend-type i { width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 7px currentColor; }
+.type-legend .legend-type b { color: #c8d4e6; font-weight: 500; }
+
+/* -------------------------------------------------------------- start */
+.start-page { width: min(100%, 1500px); margin: 0 auto; padding: 28px 24px 40px; display: flex; flex-direction: column; gap: 22px; }
+.start-hero { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(280px,.9fr); gap: 24px; align-items: center; min-height: 320px; padding: 20px 10px 10px; }
+.start-copy h1 { margin: 8px 0 14px; font-size: clamp(38px, 6vw, 76px); line-height: .94; letter-spacing: -.06em; font-weight: 600; }
+.start-copy h1 span { color: transparent; background: linear-gradient(110deg, var(--cyan), var(--pink) 60%, var(--violet)); -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 26px rgba(34,211,238,.22)); }
+.start-copy p { max-width: 560px; margin: 0 0 16px; font-size: 12px; line-height: 1.7; color: var(--muted); }
+.start-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.start-visual { position: relative; height: 320px; border: 1px solid rgba(34,211,238,.1); border-radius: 24px; background: radial-gradient(circle at 50% 50%, rgba(14,116,144,.17), rgba(2,6,14,.38) 60%, rgba(2,4,9,.7)); overflow: hidden; box-shadow: inset 0 0 70px rgba(0,0,0,.4); }
+.start-ring { position: absolute; left: 50%; top: 50%; border: 1px solid rgba(34,211,238,.27); border-radius: 50%; transform: translate(-50%,-50%) rotate(0deg); }
+.start-ring-a { width: 190px; height: 190px; border-color: rgba(34,211,238,.4); box-shadow: 0 0 34px rgba(34,211,238,.14); animation: startspin 18s linear infinite; }
+.start-ring-a::before { content: ""; position: absolute; inset: 18px; border: 1px solid rgba(244,114,182,.25); border-radius: 50%; }
+.start-ring-b { width: 268px; height: 120px; border-color: rgba(244,114,182,.32); transform: translate(-50%,-50%) rotate(-24deg); animation: startspin 26s linear infinite reverse; }
+.start-ring-c { width: 120px; height: 268px; border-color: rgba(167,139,250,.28); transform: translate(-50%,-50%) rotate(38deg); animation: startspin 31s linear infinite; }
+.start-core { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 28px 8px rgba(34,211,238,.35); transform: translate(-50%,-50%); }
+.start-label { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); font-family: var(--mono); font-size: 8px; letter-spacing: .18em; color: var(--dim); white-space: nowrap; }
+@keyframes startspin { to { transform: translate(-50%,-50%) rotate(360deg); } }
+.start-section-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; font-size: 8.5px; letter-spacing: .2em; text-transform: uppercase; color: rgba(34,211,238,.7); }
+.start-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 9px; }
+.start-card { position: relative; text-align: left; padding: 14px 14px 13px; border: 1px solid var(--line-soft); border-radius: 14px; background: linear-gradient(150deg, rgba(255,255,255,.03), rgba(2,6,14,.35)); color: var(--text); transition: all .18s ease; overflow: hidden; }
+.start-card:hover { transform: translateY(-2px); border-color: rgba(34,211,238,.4); background: rgba(34,211,238,.05); box-shadow: 0 14px 40px rgba(0,0,0,.25), 0 0 24px rgba(34,211,238,.06); }
+.start-card-top { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+.start-card-top strong { font-size: 13px; font-weight: 600; }
+.start-dots { display: inline-flex; gap: 3px; }
+.start-dot { width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 7px currentColor; }
+.start-card p { margin: 0 0 9px; font-size: 9.5px; line-height: 1.5; color: var(--muted); }
+.start-card-meta { font-family: var(--mono); font-size: 8px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.start-card-go { display: inline-block; margin-top: 8px; font-family: var(--mono); font-size: 8px; color: var(--cyan-soft); }
+@media (max-width: 900px) { .start-hero { grid-template-columns: 1fr; } .start-visual { height: 220px; } .start-page { padding: 18px 12px 30px; } }
+.mechanism-journey-head { display: flex; justify-content: space-between; gap: 10px; font-size: 7.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
+.mechanism-journey-head span:last-child { letter-spacing: 0; text-transform: none; font-size: 8.5px; color: var(--muted); }
+.mechanism-journey { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px; scrollbar-width: thin; }
+.journey-card { flex: 0 0 132px; border: 1px solid var(--line-soft); border-radius: 9px; padding: 5px; background: rgba(2,6,14,.3); cursor: pointer; transition: all .15s ease; }
+.journey-card:hover { border-color: rgba(34,211,238,.35); background: rgba(34,211,238,.035); }
+.journey-card canvas { width: 120px; height: 88px; display: block; border-radius: 6px; background: radial-gradient(circle at 50% 45%, rgba(14,116,144,.1), rgba(1,4,9,.45)); }
+.journey-card b { display: block; margin-top: 3px; font-size: 8px; color: var(--muted); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.journey-card small { display: block; font-family: var(--mono); font-size: 7px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lab-axes { grid-template-columns: repeat(4, 1fr); }
+.lab-head-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
