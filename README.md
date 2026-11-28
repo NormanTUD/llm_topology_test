@@ -121,17 +121,44 @@ python3 run.py --check
 - **Seite statt Mini-Scrollboxen**: Der gesamte Inhalt scrollt natürlich; die
   Datensatz-Galerie, Analyse und Formeln haben keine eigenen vertikalen
   Scroll-Container mehr.
-- **Analyse-Tab als Cockpit**: Einstieg mit einer Leseansicht (Phase, beste
-  Schicht, b₁-Signal, Fehlerbild) und vier Pfaden *Verstehen*, *Forschen*,
-  *Debuggen*, *Topologie*. Eine Layer-Landschaft zeigt lineare Probes, kNN und
-  Fehler über **alle Layer**; Klick springt direkt in die Sonde. Dazu kommen
-  Konfusionsmatrizen, ein interaktiver Fehler-Explorer (Zellenklick filtert
-  Beispiele), PCA 2D/3D mit Hover-Inspektor, Saliency, TDA als Barcode **oder**
-  Persistenz-Diagramm, Formeln, Gewichts-Statistiken, PNG-/JSON-Export und
-  Farbmodi (Struktur, Betti, Fehler, Saliency, Komplexität, Layer-Tiefe).
-  Probes laufen live im Schnellmodus und pausiert im Tiefenmodus; Ergebnisse
-  werden pro Step gecacht. Tastatur: ←/→ Beispiel, Shift+←/→ Layer, `B` beste
-  Schicht, `R` neu messen, `C` Farbe, `T` Barcode/Diagramm.
+- **Analyse-Tab als Cockpit**: Der obere Block ist der globale Kontext
+  (Beispiel, Quelle, Layer, Farbcode, Live). Alle Untertabs hängen davon ab und
+  sind vom Allgemeinen zum Speziellen sortiert: **Überblick → Modell → Layer →
+  Flug → Sonde → Mechanik → Circuit → Fehler**. Die Untertab-Leiste sitzt
+  direkt unter der Haupt-Tab-Leiste; ein Scroll-Spy gibt es nicht mehr.
+  Jeder Untertab hat Mouseover-Erklärungen, die genauer sagen, was der Plot
+  zeigt, woher er kommt und was die Farben/Achsen bedeuten.
+- **Modell-Summary**: Tabelle aller Encoder-/Head-/Output-Layer mit Input/Output,
+  Aktivierung, Parametern, Parameteranteil, Weight-/Bias-Norm und max |w|;
+  plus Gesamtparameter, Modus, Input/Output, Optimizer und Backend.
+- **Layer-Landschaft**: lineare und kNN-Probes über **alle Layer**, Trennschwelle
+  MAE ≤ 0,30, „trennbar ab Layer X“, vollständige Tabelle, Layer-Reise und
+  Trainings-Timeline. Alle Achsen sind beschriftet. Klick auf eine Reise-Karte
+  öffnet eine Vorschau als Modal, ohne die Seite nach oben zu scrollen.
+- **Layer-Flug**: sanfte 3D-Animation durch alignment-normalisierte PCA-Frames
+  aller Layer, mit Play/Pause, Scrubber, Tempo, aktuellem Layer, Probe-MAE/Exact
+  und Markierung, ab welcher Schicht die lineare Probe trennbar wird.
+- **Sonde**: große PCA 2D/3D (PC1/PC2/PC3 beschriftet), Hover-Inspektor,
+  Farbmodi mit klarer Bedeutung, JSON-/PNG-Export.
+- **Mechanik**: echte Methoden-Untertabs für **Linear, kNN, CKA, Dimension,
+  TDA, Saliency**. Jede Methode hat einen eigenen Plot und eine optionale
+  Erklärung; TDA kann Barcode oder Persistenz-Diagramm, Saliency ist groß und
+  3D-drehbar. Dazu Neuron-Atlas und Layer-Timeline.
+- **Circuit-Erkennung**: pro Betti-Dimension werden die stärksten Units pro
+  Dense-Schicht gewählt und über die echten Gewichte verbunden. Eine
+  Reveal-Animation zeigt, wie der Circuit von Schicht zu Schicht sichtbar wird;
+  Knotenfarbe = Korrelation, Kantenfarbe/-breite = Gewicht.
+- **Fehler-Explorer**: Konfusionsmatrizen; Klick auf eine Zelle filtert die
+  konkreten Beispiele, Klick auf ein Beispiel öffnet es in der Sonde.
+- **Farben in der Analyse**: Betti b₀/b₁/b₂, Fehler (exakt/±1/größer), Margin
+  (Nähe zur Entscheidung), Saliency/Output, Struktur, Komplexität und
+  Layer-Tiefe. Standard ist Betti b₁ (Löcher), damit nicht alles gleichfarbig
+  wirkt; jede Skala wird in der Legende erklärt.
+- **Performance**: Probes live im Schnellmodus (80/3-fold), pausiert im
+  Tiefenmodus (200/5-fold); Sonde und Mechanik cachen pro Step, Requests werden
+  abgebrochen/ersetzt, Animationen laufen nur im sichtbaren Untertab. Tastatur:
+  ←/→ Beispiel, Shift+←/→ Layer, `B` beste Schicht, `R` neu messen, `C` Farbe,
+  `T` Barcode/Diagramm.
 - **Unseen-Test-Tab**: Neue Kompositionen per Syntax (z. B.
   `1-5 torus, 1 ntorus, 2-3 trefoil`), neuer Seed, default **100 nie gesehene
   Beispiele**, analytische Betti-Zahlen, Vorhersagen, „x von y richtig“,

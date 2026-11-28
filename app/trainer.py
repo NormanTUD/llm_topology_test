@@ -737,11 +737,9 @@ class TrainingSession:
                     "bias_norm": float(np.linalg.norm(b)),
                     "max_abs_weight": float(np.max(np.abs(w))) if w.size else 0.0,
                 })
-            head_start = 2 * enc
-            head_widths = widths[1:]
+            head_widths = widths
         else:
-            head_start = widths[0] if widths else cfg.input_dim
-            head_widths = widths[1:]
+            head_widths = widths
         head_acts = [str(a) for a in arch.get("activations", [])]
         for idx in range(len(head_widths) - 1):
             w = np.asarray(arrays[pos])
@@ -1047,7 +1045,11 @@ class TrainingSession:
             "threshold": threshold,
             "overall": first_separable(),
             "dims": [
-                {"dim": dim, "label": dim_names[dim], **(first_separable(dim) or {})}
+                {
+                    "dim": dim,
+                    "dim_label": dim_names[dim],
+                    **(first_separable(dim) or {"layer": None, "id": None, "mae": None, "layer_index": None}),
+                }
                 for dim in range(3)
             ],
         }

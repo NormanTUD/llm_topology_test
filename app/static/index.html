@@ -553,7 +553,7 @@
 
       <div class="analysis-tabpanel" data-analysis-panel="flight">
         <section id="analysis-flight" class="panel flight-panel">
-          <div class="panel-head"><div><div class="eyebrow">LAYER-FLUG</div><h2>Sieh zu, wie die Klassen auseinanderfliegen</h2></div><div class="lab-actions"><select id="flight-color-mode" class="mini-select" data-help="Farbe der fliegenden Punkte. Standard: Betti b₁ zeigt die Anzahl der Löcher."><option value="b1">Betti b₁ · Löcher</option><option value="b2">Betti b₂ · Hohlräume</option><option value="b0">Betti b₀</option><option value="error">Fehler</option><option value="margin">Margin</option><option value="structure">Struktur</option></select><span id="flight-status" class="chip-soft">noch nicht gemessen</span><button id="flight-play" class="btn btn-ghost" type="button" data-help="Startet oder pausiert die Animation durch alle Layer.">Pause</button></div></div>
+          <div class="panel-head"><div><div class="eyebrow">LAYER-FLUG</div><h2>Sieh zu, wie die Klassen auseinanderfliegen</h2></div><div class="lab-actions"><select id="flight-color-mode" class="mini-select" data-help="Farbe der fliegenden Punkte. Standard: Betti b₁ zeigt die Anzahl der Löcher."><option value="b1">Betti b₁ · Löcher</option><option value="b2">Betti b₂ · Hohlräume</option><option value="b0">Betti b₀</option><option value="error">Fehler</option><option value="margin">Margin</option><option value="structure">Struktur</option><option value="complexity">Komplexität</option><option value="layer">Layer-Tiefe</option></select><span id="flight-status" class="chip-soft">noch nicht gemessen</span><button id="flight-play" class="btn btn-ghost" type="button" data-help="Startet oder pausiert die Animation durch alle Layer.">Pause</button></div></div>
           <div class="flight-layout">
             <div class="flight-stage-wrap" data-help="3D-PCA-Frames aller Layer, rotations- und skalierungsaligned. Die Punkte interpolieren weich zwischen den Schichten."><canvas id="flight-canvas"></canvas><div id="flight-empty" class="chart-empty">Mechanik messen, um den Flug zu starten.</div><div id="flight-readout" class="flight-readout">–</div></div>
             <aside class="flight-side">
@@ -561,7 +561,7 @@
               <div id="flight-metrics" class="flight-metrics">–</div>
               <div id="flight-separable" class="separability-card">–</div>
               <div class="flight-scrub-wrap"><input id="flight-scrubber" type="range" min="0" max="1" step="0.001" value="0" data-help="Zieht durch die Layer. Links = Input/Encoder, rechts = Output." /><div class="flight-scrub-labels"><span>Input</span><span>Output</span></div></div>
-              <label class="flight-speed"><span>Tempo</span><input id="flight-speed" type="range" min="0.15" max="1.5" step="0.05" value="0.45" data-help="Geschwindigkeit der Layer-Animation." /></label>
+              <label class="flight-speed"><span>Tempo</span><input id="flight-speed" type="range" min="0.3" max="3" step="0.05" value="1.2" data-help="Geschwindigkeit der Layer-Animation." /></label>
               <label class="tool"><input id="flight-spin" type="checkbox" checked /><span>3D drehen</span></label>
               <div id="flight-color-legend" class="color-legend"></div>
               <details class="method-details"><summary>Was passiert hier?</summary><p>Jeder Frame ist eine PCA der Aktivierungen einer Schicht. Aufeinanderfolgende Frames werden per Procrustes gedreht und skaliert, damit der Übergang weich ist. Die Farbe zeigt die gewählte Betti-Bedeutung. Ab der markierten Schicht fällt der Probe-MAE unter die Trennschwelle.</p></details>
@@ -690,6 +690,14 @@
           </div>
           <div class="hint-box">Circuit = ausgewählte Units + echte Gewichte. Die Reveal-Animation zeigt, wie die Verbindungen von Schicht zu Schicht sichtbar werden. Klick auf einen Layer-Knoten öffnet die Sonde.</div>
         </section>
+      </div>
+
+      <div id="layer-preview-modal" class="layer-preview-modal hidden" role="dialog" aria-modal="true" aria-labelledby="layer-preview-title">
+        <div class="layer-preview-card">
+          <div class="panel-head"><div><div class="eyebrow">LAYER-VORSCHAU</div><h2 id="layer-preview-title">Layer</h2></div><button id="layer-preview-close" class="mini-toggle" type="button">schließen</button></div>
+          <div class="layer-preview-body"><canvas id="layer-preview-canvas"></canvas><div id="layer-preview-meta" class="layer-preview-meta">–</div></div>
+          <div class="lab-actions"><button id="layer-preview-open" class="btn btn-primary" type="button" data-help="Übernimmt diese Schicht in den globalen Kontext und öffnet die große Sonde.">In Sonde öffnen</button><span class="micro">Vorschau ohne Seitenwechsel · Esc schließt</span></div>
+        </div>
       </div>
 
       <div class="analysis-tabpanel" data-analysis-panel="errors">

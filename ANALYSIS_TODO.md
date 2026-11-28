@@ -4,25 +4,25 @@ Ziel: Die Analyse-Seite wird vom Allgemeinen zum Speziellen umgebaut. Jede spät
 
 ## Offene Punkte
 
-- [ ] **Informationsarchitektur**: Echte Untertabs unter der Haupt-Tab-Leiste, Reihenfolge allgemein → speziell: Überblick, Layer, Flug, Sonde, Mechanik, Circuit, Fehler. Keine springende Scroll-Leiste.
-- [ ] **Globaler Analyse-Kontext**: Beispiel, Quelle, Layer, Farbmodus, Live-Status und Layer-Navigation ganz vorne; alle späteren Tabs hängen davon ab.
-- [ ] **Modell-Summary-Tab**: Layer-Tabelle mit Stage, Input/Output, Aktivierung, Parametern, Weight-/Bias-Norm und Gesamtsumme; live aus dem aktuellen Modell.
-- [ ] **Mouseover-System**: Jede Karte, jeder Regler, jeder Plot und jede Methode bekommt ein erklärendes Hover-Tooltip (nicht nur `title`).
-- [ ] **Backend Layer-Flug**: 3D-PCA-Koordinaten pro Layer, rotations-/skalierungsaligned, plus `separable_from` pro Betti-Dimension.
+- [x] **Informationsarchitektur**: Echte Untertabs unter der Haupt-Tab-Leiste, Reihenfolge allgemein → speziell: Überblick, Layer, Flug, Sonde, Mechanik, Circuit, Fehler. Keine springende Scroll-Leiste.
+- [x] **Globaler Analyse-Kontext**: Beispiel, Quelle, Layer, Farbmodus, Live-Status und Layer-Navigation ganz vorne; alle späteren Tabs hängen davon ab.
+- [x] **Modell-Summary-Tab**: Layer-Tabelle mit Stage, Input/Output, Aktivierung, Parametern, Weight-/Bias-Norm und Gesamtsumme; live aus dem aktuellen Modell.
+- [x] **Mouseover-System**: Jede Karte, jeder Regler, jeder Plot und jede Methode bekommt ein erklärendes Hover-Tooltip (nicht nur `title`).
+- [x] **Backend Layer-Flug**: 3D-PCA-Koordinaten pro Layer, rotations-/skalierungsaligned, plus `separable_from` pro Betti-Dimension.
 - [ ] **Backend Circuit**: Circuit-Knoten und Kanten aus echten Gewichten für b₀/b₁/b₂; in Mechanik-Antwort, Cache und Tests integrieren.
-- [ ] **Layer-Tab**: Landschaft mit Trennschwelle, exakte Tabelle aller Layer, Layer-Reise, Trainings-Timeline; Achsen beschriften.
-- [ ] **Flug-Tab**: Sanfte 3D/2D-Animation durch alle Layer mit Play/Pause, Scrubber, Tempo, aktuellem Layer, Probe-MAE/Exact und „ab Layer X trennbar“.
-- [ ] **Sonde-Tab**: Große PCA 2D/3D, korrekte 3D-Darstellung, Achsenbeschriftung, Hover-Inspektor, Kontextabhängigkeit sichtbar.
-- [ ] **Mechanik-Tabs**: Linear, kNN, CKA, Dimension, TDA, Saliency als echte Untertabs mit eigenen Plots/Inhalten statt nur Textänderung.
-- [ ] **Saliency**: Deutlich größerer Plot, eigene Methode, Achsen beschriften, Farben erklären.
-- [ ] **Circuit-Tab**: Visualisierung des sich bildenden Circuits, Dimensionswahl, Layer-Reveal-Animation, Gewichte/Korrelationen, Erklärung.
-- [ ] **Farbbedeutung**: Analyse-Farbmodi mit klarer Semantik (Löcher/Hohlräume/Fehler/Margin/Saliency/Layer); Standard nicht „alles Torus-Farbe“; Legenden pro Plot.
-- [ ] **Achsen überall**: X/Y/Z bzw. PC1/PC2/PC3, Layer, MAE, ε, Birth/Death, Step und Circuit-Layer beschriften.
-- [ ] **Klick-Sprung fixen**: Klicks auf Layer-Reise/„Wie rechnet das Netz?“ dürfen nicht nach oben springen; sie öffnen den passenden Untertab an der richtigen Stelle.
-- [ ] **Workflow/Erklärung**: Jeder Tab sagt kurz, was er zeigt und wovon er abhängt; Details optional per Hover/Details.
-- [ ] **Performance**: Fast/Deep-Probes, Caching, AbortController, Animation nur bei sichtbarem Tab; keine unnötigen Re-Renders.
-- [ ] **Tests/Smoke**: Unit-Tests, JS-Syntax, Browser-Smoke (Desktop/Mobile), keine Konsolenfehler, responsive ohne Overflow.
-- [ ] **README**: Neuen Analyse-Workflow, Untertabs, Flug, Circuit, Farbmodi und Fast/Deep dokumentieren.
+- [x] **Layer-Tab**: Landschaft mit Trennschwelle, exakte Tabelle aller Layer, Layer-Reise, Trainings-Timeline; Achsen beschriften.
+- [x] **Flug-Tab**: Sanfte 3D/2D-Animation durch alle Layer mit Play/Pause, Scrubber, Tempo, aktuellem Layer, Probe-MAE/Exact und „ab Layer X trennbar“.
+- [x] **Sonde-Tab**: Große PCA 2D/3D, korrekte 3D-Darstellung, Achsenbeschriftung, Hover-Inspektor, Kontextabhängigkeit sichtbar.
+- [x] **Mechanik-Tabs**: Linear, kNN, CKA, Dimension, TDA, Saliency als echte Untertabs mit eigenen Plots/Inhalten statt nur Textänderung.
+- [x] **Saliency**: Deutlich größerer Plot, eigene Methode, Achsen beschriften, Farben erklären.
+- [x] **Circuit-Tab**: Visualisierung des sich bildenden Circuits, Dimensionswahl, Layer-Reveal-Animation, Gewichte/Korrelationen, Erklärung.
+- [x] **Farbbedeutung**: Analyse-Farbmodi mit klarer Semantik (Löcher/Hohlräume/Fehler/Margin/Saliency/Layer); Standard nicht „alles Torus-Farbe“; Legenden pro Plot.
+- [x] **Achsen überall**: X/Y/Z bzw. PC1/PC2/PC3, Layer, MAE, ε, Birth/Death, Step und Circuit-Layer beschriften.
+- [x] **Klick-Sprung fixen**: Klicks auf Layer-Reise/„Wie rechnet das Netz?“ dürfen nicht nach oben springen; sie öffnen den passenden Untertab an der richtigen Stelle.
+- [x] **Workflow/Erklärung**: Jeder Tab sagt kurz, was er zeigt und wovon er abhängt; Details optional per Hover/Details.
+- [x] **Performance**: Fast/Deep-Probes, Caching, AbortController, Animation nur bei sichtbarem Tab; keine unnötigen Re-Renders.
+- [x] **Tests/Smoke**: Unit-Tests, JS-Syntax, Browser-Smoke (Desktop/Mobile), keine Konsolenfehler, responsive ohne Overflow.
+- [x] **README**: Neuen Analyse-Workflow, Untertabs, Flug, Circuit, Farbmodi und Fast/Deep dokumentieren.
 - [ ] **Abschluss**: `git add`, `git commit`, `git push` nach erfolgreichen Tests und Browser-Smoke.
 
 ## Aktueller Stand
