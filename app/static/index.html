@@ -205,12 +205,13 @@
       <div class="panel-head">
         <div><div class="eyebrow">DATENSATZ &amp; BATCH</div><h2>Alle Beispiele</h2></div>
         <div class="batch-tools">
-          <span class="chip-soft" id="batch-info">Buffer 0/100 · Batch 0/32 · 20% neu</span>
+          <span class="chip-soft" id="batch-info">Buffer 0/200 · Batch 0/32 · 20% neu</span>
+          <span class="batch-heat-legend" title="Kartenfarbe: grün = 0 Fehler, gelb = mittlerer Fehler, rot = größter Fehler im gezeigten Buffer."><i></i><span>0</span><span>max</span></span>
           <label class="batch-quick">Batch <input id="batch-size-quick" type="number" min="1" max="512" step="1" /></label>
           <button id="btn-batch-live" class="mini-toggle active" type="button">Live-Batch</button>
         </div>
       </div>
-      <div class="batch-hint" id="batch-hint">Alle Beispiele des Datensatzes. Die aktive Trainings-Batch ist markiert; Klick auf eine Karte pinnt den Fokus im Hauptviewer.</div>
+      <div class="batch-hint" id="batch-hint">Kartenfarbe = Fehler: grün ist exakt, gelb dazwischen, rot der größte Fehler im gezeigten Buffer. Die aktive Trainings-Batch ist zusätzlich markiert; Klick pinnt den Fokus im Hauptviewer.</div>
       <div id="batch-grid" class="batch-grid"><div class="empty-small">Training starten, um den Datensatz zu erzeugen.</div></div>
     </section>
   </main>

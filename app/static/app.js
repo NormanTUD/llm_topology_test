@@ -4284,8 +4284,8 @@ function renderDataset(batch, snapshot) {
   if (truncated) info += ` · ${shown} gezeigt`;
   $("#batch-info").textContent = info;
   $("#batch-hint").textContent = truncated
-    ? `Der Replay-Buffer enthält ${total} Beispiele; aus Performance-Gründen werden ${shown} gezeigt. Die aktive Batch ist markiert.`
-    : "Replay-Buffer: neue Beispiele werden gespeichert und random wieder eingemischt. Die aktive Trainings-Batch ist grün markiert; Klick pinnt den Fokus.";
+    ? `Der Replay-Buffer enthält ${total} Beispiele; aus Performance-Gründen werden ${shown} gezeigt. Kartenfarbe: grün = exakt, gelb = dazwischen, rot = größter Fehler im gezeigten Buffer; die aktive Batch ist zusätzlich markiert.`
+    : "Replay-Buffer: neue Beispiele werden gespeichert und random wieder eingemischt. Kartenfarbe: grün = exakt, gelb = dazwischen, rot = größter Fehler im gezeigten Buffer; Klick pinnt den Fokus.";
   $("#btn-batch-live").classList.toggle("active", state.focusSlot == null);
   if (!batch.length) {
     grid.innerHTML = `<div class="empty-small">Noch kein Datensatz – Training starten.</div>`;
@@ -4295,12 +4295,17 @@ function renderDataset(batch, snapshot) {
   const now = performance.now();
   const drawMinis = now - state.lastMiniDraw >= 450;
   if (drawMinis) state.lastMiniDraw = now;
+  const errors = batch.map((sample) => {
+    if (!sample?.pred_rounded || !Array.isArray(sample.betti)) return null;
+    return sample.pred_rounded.reduce((sum, value, idx) => sum + Math.abs(value - sample.betti[idx]), 0);
+  });
+  const maxError = Math.max(0, ...errors.filter((value) => value != null));
   cards.forEach((card, index) => {
     const sample = batch[index];
     if (!sample) return;
     const target = sample.betti;
     const pred = sample.pred_rounded;
-    const err = pred ? pred.reduce((sum, value, idx) => sum + Math.abs(value - target[idx]), 0) : null;
+    const err = errors[index];
     const summary = compositionSummary(sample.composition) || "leer";
     const detail = (sample.composition || [])
       .map((item) => `${item.label} (${item.mode}) b=(${item.betti.join(",")})`)
@@ -4317,6 +4322,28 @@ function renderDataset(batch, snapshot) {
     const error = $(".batch-err", card);
     error.textContent = err == null ? "wartet" : err === 0 ? "ok" : `Δ ${err}`;
     error.className = `batch-err ${err == null ? "" : err === 0 ? "ok" : "no"}`;
+    if (err == null) {
+      card.dataset.errorState = "waiting";
+      card.classList.remove("worst");
+      card.style.removeProperty("--err-color");
+      card.style.removeProperty("--err-bg");
+      card.style.removeProperty("--err-border");
+      card.style.borderColor = "";
+      card.style.background = "";
+    } else {
+      const t = maxError <= 0 ? 0 : clamp(err / maxError, 0, 1);
+      const color = rampColor(["#22c55e", "#fbbf24", "#ef4444"], t);
+      const [r, g, b] = hexRgb(color);
+      card.dataset.errorState = err === 0 ? "perfect" : "graded";
+      card.classList.toggle("worst", err > 0 && t >= 0.999);
+      card.style.setProperty("--err-color", color);
+      card.style.setProperty("--err-bg", `rgba(${r}, ${g}, ${b}, ${(0.13 + 0.32 * t).toFixed(3)})`);
+      card.style.setProperty("--err-border", `rgba(${r}, ${g}, ${b}, ${(0.42 + 0.45 * t).toFixed(3)})`);
+      card.style.borderColor = `rgba(${r}, ${g}, ${b}, ${(0.42 + 0.45 * t).toFixed(3)})`;
+      const bgAlpha = err === 0 ? 0.23 : 0.13 + 0.32 * t;
+      card.style.background = `linear-gradient(150deg, rgba(${r}, ${g}, ${b}, ${bgAlpha.toFixed(3)}), rgba(2, 6, 14, 0.34))`;
+      card.title = `${detail}\nFehler Δ ${err}${maxError ? ` (${Math.round(100 * t)}% des Maximums)` : ""}`;
+    }
     const canvas = $("canvas", card);
     if (canvas && (drawMinis || !canvas.width)) drawMiniSample(canvas, sample);
   });

@@ -25,6 +25,7 @@ Ziel: Die Analyse-Seite wird vom Allgemeinen zum Speziellen umgebaut. Jede spät
 - [x] **README**: Neuen Analyse-Workflow, Untertabs, Flug, Circuit, Farbmodi und Fast/Deep dokumentieren.
 - [x] **Abschluss**: `git add`, `git commit` nach erfolgreichen Tests und Browser-Smoke.
 - [ ] **Push**: `git push` blockiert, weil in der Umgebung keine GitHub-Credentials, kein `gh` und kein SSH vorhanden sind.
+- [x] **Batch-Fehlerhitze**: Trainings-Karten komplett nach Fehler einfärben (grün = 0, gelb = mittel, rot = größter Fehler); perfekte Karten grün, schlechteste rot, dazwischen interpolierter Farbwert.
 
 ## Aktueller Stand
 

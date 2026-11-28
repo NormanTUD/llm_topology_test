@@ -1457,3 +1457,19 @@ button[data-help], select[data-help], input[data-help] { cursor: pointer; }
 .layer-preview-card .lab-actions { padding: 9px 10px 8px; justify-content: flex-start; }
 .layer-preview-card .panel-head { padding: 8px 10px 6px; }
 @media (max-width: 620px) { .layer-preview-modal { padding: 8px; } .layer-preview-body { height: 55vh; } }
+
+/* ------------------------------------------------ batch error heat cards */
+.batch-heat-legend { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-family: var(--mono); font-size: 7px; white-space: nowrap; }
+.batch-heat-legend i { width: 58px; height: 7px; border-radius: 99px; background: linear-gradient(90deg, #22c55e, #fbbf24, #ef4444); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); }
+.batch-card[data-error-state="graded"] { border-color: var(--err-border, rgba(148,163,184,.2)); background: linear-gradient(150deg, var(--err-bg, rgba(148,163,184,.06)), rgba(2,6,14,.34)); }
+.batch-card[data-error-state="graded"]::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 99px 99px 0; background: var(--err-color, #94a3b8); box-shadow: 0 0 10px var(--err-color, #94a3b8); opacity: .9; }
+.batch-card[data-error-state="graded"]:hover { background: linear-gradient(150deg, var(--err-bg, rgba(148,163,184,.06)), rgba(2,6,14,.3)); filter: brightness(1.12); }
+.batch-card[data-error-state="perfect"] { border-color: rgba(34,197,94,.62); background: linear-gradient(150deg, rgba(34,197,94,.23), rgba(2,6,14,.34)); }
+.batch-card[data-error-state="perfect"]:hover { background: linear-gradient(150deg, rgba(34,197,94,.28), rgba(2,6,14,.32)); }
+.batch-card.worst { box-shadow: inset 0 0 0 1px rgba(239,68,68,.42), 0 0 20px rgba(239,68,68,.18); }
+.batch-card.active { border-color: var(--err-border, rgba(34,211,238,.4)); box-shadow: inset 0 0 0 2px rgba(34,211,238,.48), inset 0 0 0 1px rgba(163,230,53,.08); }
+.batch-card.active.worst { box-shadow: inset 0 0 0 2px rgba(34,211,238,.48), 0 0 22px rgba(239,68,68,.2); }
+.batch-card.selected { box-shadow: inset 0 0 0 2px rgba(34,211,238,.65), 0 0 20px rgba(34,211,238,.12); }
+.batch-err { color: #dbe6f6; background: rgba(3,8,16,.5); }
+.batch-err.ok { color: #86efac; border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.09); }
+.batch-err.no { color: #fecaca; border-color: rgba(239,68,68,.38); background: rgba(239,68,68,.1); }
