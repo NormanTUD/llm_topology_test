@@ -9,6 +9,7 @@ work for PyTorch and NumPy checkpoints.
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any
 
 import numpy as np
@@ -75,7 +76,12 @@ def _tda(points: np.ndarray, epsilon: float | None, maxdim: int) -> dict[str, An
         upper = distances[np.triu_indices(len(points), 1)]
         suggestion = float(np.percentile(upper, 25)) if len(upper) else 0.0
         eps = float(epsilon) if epsilon is not None and np.isfinite(epsilon) else suggestion
-        dgms = _ripser(points, maxdim=maxdim, distance_matrix=False)["dgms"]
+        # Pass a distance matrix explicitly. High-dimensional representations
+        # often have more features than examples; ripser's heuristic warning
+        # ("did you mean to transpose?") is irrelevant here and only noise.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*more columns than rows.*")
+            dgms = _ripser(distances, maxdim=maxdim, distance_matrix=True)["dgms"]
         betti = [0, 0, 0]
         intervals: list[dict[str, Any]] = []
         for dim, dgm in enumerate(dgms[:3]):
