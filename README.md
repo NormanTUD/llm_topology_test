@@ -2,7 +2,8 @@
 
 Interaktives Labor für Topologie-Learning: Du definierst Punktwolken aus
 parametrischen Formen (Kreise, Kugeln, Tori, n-Tori, Zylinder, Knoten,
-Möbiusbänder), kombinierst beliebig viele Instanzen und trainierst live ein
+Möbiusbänder, verschlungene Tori, Hosenflächen, Genusflächen, Torusknoten),
+kombinierst beliebig viele Instanzen und trainierst live ein
 dichtes neuronales Netz auf die analytisch exakten Betti-Zahlen
 `(b₀, b₁, b₂)`.
 
@@ -57,7 +58,19 @@ python3 run.py --check
 
 - **Formen kombinieren**: z. B. `3× Kreis` + `1× Torus`, oder Ranges wie
   `1–3× S¹`, `2× S²`, `5× Zylinder`. Pro Zeile lassen sich Anzahl, Größe und
-  Oberfläche/Volumen einstellen.
+  Oberfläche/Volumen einstellen. Parameterisierte Familien haben eigene
+  `n`-Bereiche: n-Torus, Kettenglieder, Löcher, Genus g und Torusknoten-q.
+- **Verschlungene & homöomorphe Tori**: Hopf-Link (2 Tori), Torus-Kette mit
+  2–5 Gliedern und Borromäische Ringe. Die Komponenten sind als Punktmengen
+  disjunkt eingebettet; ihre Betti-Zahlen addieren sich zu `(n, 2n, n)`. Die
+  Verschlingung selbst ist eine Einbettungseigenschaft und wird visuell, nicht
+  durch zusätzliche Betti-Zahlen codiert.
+- **Hosen & Hosenzerlegung**: `pants` ist eine S² mit n Randkreisen
+  (`b=(1,n−1,0)`); n=3 ist die klassische Hose. `genus` erzeugt geschlossene
+  orientierbare Flächen vom Geschlecht g (`b=(1,2g,1)`); laut Hosenzerlegung
+  braucht eine Genus-g-Fläche `2g−2` Hosen.
+- **Torusknoten**: `T(2,q)` für q=2…7, topologisch S¹ (`b=(1,1,0)`), visuell
+  unterschiedlich stark verschlungen.
 - **Replay-Buffer statt starrem Datensatz**: Jeder Batch erzeugt neue Proben
   und mischt sie mit gespeicherten. Default: **max. 200 gespeichert**, **20 %
   neu / 80 % Replay**. Zusätzlich ersetzt ein **1-%-Refresh** pro neuem Batch
@@ -74,6 +87,9 @@ python3 run.py --check
   - `T²`-Oberfläche: `(1,2,1)`, Volltorus: `(1,1,0)`
   - `n-Torus`-Oberfläche: `(1,n,C(n,2))`; in 3D sind `n ≤ 2` eingebettet.
   - Zwei disjunkte Tori: `(2,4,2)`.
+  - Hopf/Kette/Borromean (n Torusflächen): `(n,2n,n)`, z. B. `(2,4,2)`.
+  - Hose mit n Randkreisen: `(1,n−1,0)`; Genus g: `(1,2g,1)`.
+  - Torusknoten: `(1,1,0)`.
 - **Topologie-erhaltende Augmentierung**: Rotation, Skalierung, anisotrope
   **Streckung** (z. B. langgezogener Torus), Rauschen und glatte
   Diffeomorphismen (Lipschitz-Konstante < 1). Streckung ist eine invertierbare
@@ -81,15 +97,18 @@ python3 run.py --check
   Betti-Zahlen.
 - **Datensets per Klick**: zehn Presets, u. a. `T² Solo`, `2× T²`,
   `Betti-Mix` (1–5 T² · 1 T²ⁿ · 2–3 Knoten), `Sphären-Mix`, `Volumen-Trio`,
-  `Stretch-Tori`, `Noisy Tori`, `Auto-Mix` und `Alles gemischt`. Presets laden
+  `Stretch-Tori`, `Noisy Tori`, `Auto-Mix`, `Verschlungene Tori`, `Hosen & Genus`,
+  `Genus-Turm`, `Torusknoten` und `Alles gemischt`. Presets laden
   nur die Konfiguration; die Startseite wechselt zum Training, aber startet es
   nicht automatisch.
 - **n-Torus-Range**: n-Torus-Zeilen haben `n von–bis` (in 3D 1–2); jede
   Instanz zieht ihr n und trägt `b₁=n`, `b₂=C(n,2)` bei.
 - **Farb-Semantik**: Punktwolken, Chips und Miniaturen färben nach
   **Strukturtyp** (S¹ cyan, S² amber, T² pink, Tⁿ violett, Zylinder lime,
-  Knoten orange, Möbius blau). Die globale Legende oben zeigt die Typen des
-  aktuellen Modells; die Farben bleiben aus jedem 3D-Winkel erkennbar.
+  Knoten orange, Möbius blau, Hopf rot, Kette violett-pink, Borromean rose,
+  Hose türkis, Genus indigo, Torusknoten amber). Die globale Legende oben zeigt
+  die Typen des aktuellen Modells; die Farben bleiben aus jedem 3D-Winkel
+  erkennbar.
 - **Ansicht einfrieren**: `Einfrieren` stoppt das Durchschalten der Beispiele
   im Viewer/Galerie, während Loss/Steps weiterlaufen; `Drehen` stoppt die
   3D-Autorotation.

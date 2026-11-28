@@ -11,6 +11,8 @@ const PALETTE = [
 const TYPE_COLORS = {
   circle: "#22d3ee", sphere: "#fbbf24", torus: "#f472b6", ntorus: "#a78bfa",
   cylinder: "#a3e635", trefoil: "#fb923c", mobius: "#60a5fa",
+  hopf: "#f43f5e", chain: "#c084fc", borromean: "#fb7185",
+  pants: "#2dd4bf", genus: "#818cf8", torusknot: "#f59e0b",
 };
 
 const ACT_LABELS = {
@@ -61,8 +63,24 @@ const PRESETS = [
     data: { n_points: 192, auto_mix: true, composition: [presetRow("circle", 1, 2), presetRow("sphere", 1, 2), presetRow("torus", 1, 2)], deform: 0.1, stretch: 0.15 },
   },
   {
-    id: "gallery", label: "Alles gemischt", hint: "1× jeder Typ",
-    data: { n_points: 320, auto_mix: false, composition: [presetRow("circle", 1, 1), presetRow("sphere", 1, 1), presetRow("torus", 1, 1), presetRow("ntorus", 1, 1, "surface", 2), presetRow("cylinder", 1, 1), presetRow("trefoil", 1, 1), presetRow("mobius", 1, 1)], deform: 0.12, stretch: 0.15 },
+    id: "linked", label: "Verschlungene Tori", hint: "Hopf · Kette · Borromäisch",
+    data: { n_points: 320, auto_mix: false, composition: [presetRow("hopf", 1, 1, "surface", 2), presetRow("chain", 1, 1, "surface", 3), presetRow("borromean", 1, 1, "surface", 3)], deform: 0.06, stretch: 0.08, noise: 0.004 },
+  },
+  {
+    id: "pants", label: "Hosen & Genus", hint: "Pants · Genus-2/3 · Hosenzerlegung",
+    data: { n_points: 320, auto_mix: false, composition: [presetRow("pants", 2, 2, "surface", 3), presetRow("pants", 1, 1, "surface", 4), presetRow("genus", 1, 1, "surface", 2)], deform: 0.08, stretch: 0.1 },
+  },
+  {
+    id: "genus", label: "Genus-Turm", hint: "g=2,3,4 · b₁ = 2g",
+    data: { n_points: 320, auto_mix: false, composition: [presetRow("genus", 1, 1, "surface", 2), presetRow("genus", 1, 1, "surface", 3), presetRow("genus", 1, 1, "surface", 4)], deform: 0.06, stretch: 0.12 },
+  },
+  {
+    id: "knots", label: "Torusknoten", hint: "T(2,3) · T(2,5) · T(2,7)",
+    data: { n_points: 256, auto_mix: false, composition: [presetRow("torusknot", 1, 1, "surface", 3), presetRow("torusknot", 1, 1, "surface", 5), presetRow("torusknot", 1, 1, "surface", 7)], deform: 0.05, stretch: 0.1 },
+  },
+  {
+    id: "gallery", label: "Alles gemischt", hint: "viele Topologien",
+    data: { n_points: 384, auto_mix: false, composition: [presetRow("circle", 1, 1), presetRow("sphere", 1, 1), presetRow("torus", 1, 1), presetRow("ntorus", 1, 1, "surface", 2), presetRow("cylinder", 1, 1), presetRow("trefoil", 1, 1), presetRow("mobius", 1, 1), presetRow("hopf", 1, 1, "surface", 2), presetRow("pants", 1, 1, "surface", 3), presetRow("genus", 1, 1, "surface", 2), presetRow("torusknot", 1, 1, "surface", 3)], deform: 0.12, stretch: 0.15 },
   },
 ];
 
@@ -201,6 +219,8 @@ const state = {
   datasetCache: [],
   activePreset: null,
   lastMiniDraw: 0,
+  batchViewportKey: "",
+  lastBatchViewportCheck: 0,
   startupFromServer: false,
   startupFinal: true,
   startupVisible: false,
@@ -239,6 +259,7 @@ const state = {
   pauseRequested: false,
   freezeView: false,
 };
+let batchObserver = null;
 
 /* ------------------------------------------------------------- DOM helpers */
 function activeArchMode() {
@@ -521,19 +542,21 @@ function shapeOptions() {
 
 function makeCompRow(row, index) {
   const el = document.createElement("div");
-  el.className = `comp-row${row.type === "ntorus" ? " is-ntorus" : ""}`;
-  el.dataset.index = String(index);
   const typeValue = row.type;
-  const nMin = row.n_min ?? row.n ?? 2;
-  const nMax = row.n_max ?? row.n ?? 2;
+  const spec = state.shapes?.specs?.[typeValue] || {};
+  const hasN = (spec.n_max ?? 2) > (spec.n_min ?? 1);
+  el.className = `comp-row${hasN ? " has-n" : ""}`;
+  el.dataset.index = String(index);
+  const nMin = clamp(row.n_min ?? row.n ?? spec.n_default ?? 2, spec.n_min ?? 1, spec.n_max ?? 7);
+  const nMax = clamp(row.n_max ?? row.n ?? spec.n_default ?? 2, spec.n_min ?? 1, spec.n_max ?? 7);
   const options = shapeOptions();
   el.innerHTML = `
     <div class="comp-top">
       <select class="comp-type" title="Formtyp">
         ${options.map((o) => `<option value="${esc(o.value)}" ${o.value === typeValue ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
       </select>
-      <div class="comp-npair" title="n-Bereich für n-Torus">
-        <span>n</span><input class="comp-nmin" type="number" min="1" max="2" step="1" value="${nMin}"><i>–</i><input class="comp-nmax" type="number" min="1" max="2" step="1" value="${nMax}">
+      <div class="comp-npair" title="${esc(spec.n_label || "n")}-Bereich">
+        <span>${esc(spec.n_label || "n")}</span><input class="comp-nmin" type="number" min="${spec.n_min ?? 1}" max="${spec.n_max ?? 7}" step="1" value="${nMin}"><i>–</i><input class="comp-nmax" type="number" min="${spec.n_min ?? 1}" max="${spec.n_max ?? 7}" step="1" value="${nMax}">
       </div>
       <button class="row-del" type="button" title="Form entfernen" aria-label="Form entfernen">×</button>
     </div>
@@ -549,7 +572,7 @@ function makeCompRow(row, index) {
       <label><span>Modus</span>
         <select class="comp-mode" title="Oberfläche oder Volumen">
           <option value="surface" ${row.mode === "surface" ? "selected" : ""}>Fläche</option>
-          <option value="volume" ${row.mode === "volume" ? "selected" : ""}>Volumen</option>
+          <option value="volume" ${row.mode === "volume" ? "selected" : ""} ${spec.supports_volume === false ? "disabled" : ""}>Volumen</option>
         </select>
       </label>
     </div>
@@ -570,8 +593,11 @@ function renderComposition() {
 function readComposition() {
   return $$("#composition-list .comp-row").map((row, idx) => {
     const type = $(".comp-type", row).value;
-    const nMin = clamp(toInt($(".comp-nmin", row)?.value, 2), 1, 2);
-    const nMax = clamp(toInt($(".comp-nmax", row)?.value, 2), 1, 2);
+    const spec = state.shapes?.specs?.[type] || {};
+    const lo = spec.n_min ?? 1;
+    const hi = spec.n_max ?? 7;
+    const nMin = clamp(toInt($(".comp-nmin", row)?.value, spec.n_default ?? 2), lo, hi);
+    const nMax = clamp(toInt($(".comp-nmax", row)?.value, spec.n_default ?? 2), lo, hi);
     return {
       type,
       n: Math.max(nMin, nMax),
@@ -587,12 +613,19 @@ function readComposition() {
 }
 
 function bettiFor(kind, mode, n = 2) {
-  if (kind === "ntorus") {
-    if (mode === "surface") return [1, n, (n * (n - 1)) / 2];
-    return [1, 1, 0];
-  }
   const spec = state.shapes?.specs?.[kind];
   if (!spec) return [0, 0, 0];
+  const value = Number(n) || 2;
+  if (kind === "ntorus") {
+    if (mode === "surface") return [1, value, (value * (value - 1)) / 2];
+    return [1, 1, 0];
+  }
+  if (kind === "chain") return [value, 2 * value, value];
+  if (kind === "pants") return [1, value - 1, 0];
+  if (kind === "genus") return [1, 2 * value, 1];
+  if (kind === "hopf") return [2, 4, 2];
+  if (kind === "borromean") return [3, 6, 3];
+  if (kind === "torusknot") return [1, 1, 0];
   return mode === "volume" ? spec.betti_volume : spec.betti_surface;
 }
 
@@ -614,7 +647,7 @@ function updateCompSummary() {
     minTotal += row.count_min;
     maxTotal += row.count_max;
     if (row.count_min !== row.count_max) fixed = false;
-    if (row.type === "ntorus" && row.n_min !== row.n_max) fixed = false;
+    if (row.n_min !== row.n_max) fixed = false;
     const b = bettiFor(row.type, row.mode, row.n_max ?? row.n);
     for (let i = 0; i < 3; i++) total[i] += b[i] * row.count_max;
   }
@@ -3179,13 +3212,22 @@ const TEST_TYPE_ALIASES = {
   cylinder: "cylinder", zylinder: "cylinder",
   trefoil: "trefoil", knoten: "trefoil", knot: "trefoil",
   mobius: "mobius", "möbius": "mobius",
+  hopf: "hopf", "hopf-link": "hopf", "link": "hopf",
+  chain: "chain", kette: "chain", "torus-chain": "chain",
+  borromean: "borromean", borromäisch: "borromean", "borromean-rings": "borromean",
+  pants: "pants", hose: "pants", hosen: "pants", "pair-of-pants": "pants",
+  genus: "genus", "genus-g": "genus", fläche: "genus",
+  torusknot: "torusknot", "torus-knot": "torusknot", torusknoten: "torusknot",
 };
 
 function presetCompositionText(composition) {
   return (composition || []).map((row) => {
     const count = row.count_min === row.count_max ? String(row.count_min) : `${row.count_min}-${row.count_max}`;
     const type = row.type === "ntorus" ? "ntorus" : row.type;
-    return `${count} ${type}${row.mode === "volume" ? " volume" : ""}`;
+    const spec = state.shapes?.specs?.[type];
+    const n = row.n_max ?? row.n ?? spec?.n_default ?? 2;
+    const nPart = spec && spec.n_max > spec.n_min ? ` n=${n}` : "";
+    return `${count} ${type}${row.mode === "volume" ? " volume" : ""}${nPart}`;
   }).join(", ");
 }
 
@@ -3194,15 +3236,17 @@ function parseTestComposition(text) {
   for (const part of text.split(/[,\n;]+/)) {
     const trimmed = part.trim();
     if (!trimmed) continue;
-    const match = trimmed.match(/^(\d+)(?:\s*-\s*(\d+))?\s+([a-zäöüß-]+)(?:\s+(surface|volume|fläche|volumen))?$/i);
+    const match = trimmed.match(/^(\d+)(?:\s*-\s*(\d+))?\s+([a-zäöüß-]+)(?:\s+(surface|volume|fläche|volumen))?(?:\s+n=(\d+))?$/i);
     if (!match) throw new Error(`Kann nicht lesen: „${trimmed}“`);
     const type = TEST_TYPE_ALIASES[match[3].toLowerCase()];
     if (!type) throw new Error(`Unbekannter Typ: ${match[3]}`);
     const cmin = parseInt(match[1], 10);
     const cmax = match[2] ? parseInt(match[2], 10) : cmin;
     const modeRaw = (match[4] || "surface").toLowerCase();
+    const spec = state.shapes?.specs?.[type] || {};
+    const nValue = clamp(toInt(match[5], spec.n_default ?? 2), spec.n_min ?? 1, spec.n_max ?? 7);
     rows.push({
-      type, n: 2, count_min: cmin, count_max: cmax,
+      type, n: nValue, n_min: nValue, n_max: nValue, count_min: cmin, count_max: cmax,
       size_min: 0.55, size_max: 1.15,
       mode: modeRaw === "volume" || modeRaw === "volumen" ? "volume" : "surface",
     });
@@ -3646,7 +3690,30 @@ function bindControls() {
     const row = ev.target.closest(".comp-row");
     if (row) {
       if (ev.target.matches(".comp-type")) {
-        row.classList.toggle("is-ntorus", ev.target.value === "ntorus");
+        const spec = state.shapes?.specs?.[ev.target.value] || {};
+        const hasN = (spec.n_max ?? 2) > (spec.n_min ?? 1);
+        row.classList.toggle("has-n", hasN);
+        const mode = $(".comp-mode", row);
+        if (mode) {
+          const vol = $('option[value="volume"]', mode);
+          if (vol) vol.disabled = spec.supports_volume === false;
+          if (spec.supports_volume === false) mode.value = "surface";
+        }
+        const nMin = $(".comp-nmin", row);
+        const nMax = $(".comp-nmax", row);
+        if (nMin && nMax) {
+          const lo = spec.n_min ?? 1;
+          const hi = spec.n_max ?? 7;
+          const defaultValue = clamp(spec.n_default ?? lo, lo, hi);
+          nMin.min = String(lo); nMin.max = String(hi);
+          nMax.min = String(lo); nMax.max = String(hi);
+          nMin.value = String(defaultValue);
+          nMax.value = String(defaultValue);
+          const label = $(".comp-npair span", row);
+          if (label) label.textContent = spec.n_label || "n";
+          const pair = $(".comp-npair", row);
+          if (pair) pair.title = `${spec.n_label || "n"}-Bereich`;
+        }
       }
       updateCompSummary();
       pushConfigSoon();
@@ -3769,6 +3836,7 @@ function bindControls() {
   bindTestControls();
   bindMechanismControls();
   bindLayerEditor();
+  bindBatchLazyRendering();
 
   $("#view-rotate").addEventListener("change", (ev) => {
     setViewerAutoRotate(ev.target.checked);
@@ -4265,6 +4333,7 @@ function ensureBatchCards(grid, count) {
       </div>`;
     grid.appendChild(card);
     cards.push(card);
+    if (batchObserver) batchObserver.observe(card);
   }
   return cards;
 }
@@ -4300,9 +4369,20 @@ function renderDataset(batch, snapshot) {
     return sample.pred_rounded.reduce((sum, value, idx) => sum + Math.abs(value - sample.betti[idx]), 0);
   });
   const maxError = Math.max(0, ...errors.filter((value) => value != null));
+  const gridRect = grid.getBoundingClientRect();
+  const viewTop = Math.max(0, gridRect.top);
+  const viewBottom = Math.min(window.innerHeight, gridRect.bottom);
   cards.forEach((card, index) => {
     const sample = batch[index];
     if (!sample) return;
+    const rect = card.getBoundingClientRect();
+    const visible = rect.right > 0 && rect.left < window.innerWidth
+      && rect.bottom >= viewTop - 120 && rect.top <= viewBottom + 120;
+    card._lazyVisible = visible;
+    if (!visible) {
+      card._miniStale = true;
+      return;
+    }
     const target = sample.betti;
     const pred = sample.pred_rounded;
     const err = errors[index];
@@ -4345,8 +4425,40 @@ function renderDataset(batch, snapshot) {
       card.title = `${detail}\nFehler Δ ${err}${maxError ? ` (${Math.round(100 * t)}% des Maximums)` : ""}`;
     }
     const canvas = $("canvas", card);
-    if (canvas && (drawMinis || !canvas.width)) drawMiniSample(canvas, sample);
+    if (canvas && (drawMinis || !canvas.width || card._miniStale)) {
+      drawMiniSample(canvas, sample);
+      card._miniStale = false;
+    }
   });
+}
+
+function bindBatchLazyRendering() {
+  const grid = $("#batch-grid");
+  if (!grid) return;
+  let timer = null;
+  const schedule = () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (state.activeTab !== "train" || !state.snapshot) return;
+      renderDataset(state.datasetCache, state.snapshot);
+    }, 90);
+  };
+  batchObserver = new IntersectionObserver((entries) => {
+    let changed = false;
+    entries.forEach((entry) => {
+      entry.target._lazyVisible = entry.isIntersecting;
+      if (entry.isIntersecting) entry.target._miniStale = true;
+      changed = true;
+    });
+    if (changed) schedule();
+  }, { root: null, rootMargin: "120px 0px", threshold: 0 });
+  $$(".batch-card", grid).forEach((card) => batchObserver.observe(card));
+  grid.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("scroll", schedule, { passive: true });
+  document.addEventListener("scroll", schedule, { passive: true, capture: true });
+  window.addEventListener("wheel", schedule, { passive: true });
+  window.addEventListener("resize", schedule);
 }
 
 function drawMiniSample(canvas, sample) {
@@ -5081,6 +5193,17 @@ function loop(now) {
   if (state.chartDirty) {
     state.chartDirty = false;
     drawChart();
+  }
+  if (state.activeTab === "train" && now - (state.lastBatchViewportCheck || 0) > 140) {
+    state.lastBatchViewportCheck = now;
+    const grid = $("#batch-grid");
+    if (grid) {
+      const key = `${Math.round(window.scrollY)}:${Math.round(grid.scrollTop)}:${window.innerHeight}`;
+      if (key !== state.batchViewportKey) {
+        state.batchViewportKey = key;
+        renderDataset(state.datasetCache, state.snapshot);
+      }
+    }
   }
   if (state.activeTab === "analysis") {
     const tab = state.analysis.subtab;

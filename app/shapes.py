@@ -29,6 +29,10 @@ class ShapeSpec:
     betti_volume: tuple[int, int, int]
     supports_volume: bool
     formula: str
+    n_min: int = 2
+    n_max: int = 2
+    n_default: int = 2
+    n_label: str = "n"
 
 
 SHAPE_SPECS: dict[str, ShapeSpec] = {
@@ -47,6 +51,7 @@ SHAPE_SPECS: dict[str, ShapeSpec] = {
     "ntorus": ShapeSpec(
         "n-Torus Tⁿ", "Tⁿ", (1, 2, 1), (1, 1, 0), True,
         "Tⁿ-Oberfläche: b₁ = n, b₂ = C(n,2) · 3D erlaubt n ≤ 2",
+        1, 2, 2, "n",
     ),
     "cylinder": ShapeSpec(
         "Zylinder S¹×I", "S¹×I", (1, 1, 0), (1, 0, 0), True,
@@ -59,6 +64,40 @@ SHAPE_SPECS: dict[str, ShapeSpec] = {
     "mobius": ShapeSpec(
         "Möbiusband", "Möbius", (1, 1, 0), (1, 1, 0), True,
         "Möbiusband: b = (1, 1, 0) (H₁ ganzzahlig)",
+    ),
+    "hopf": ShapeSpec(
+        "Hopf-Link · 2 Tori", "Hopf", (2, 4, 2), (2, 4, 2), False,
+        "Zwei homöomorphe Torusflächen, verschlungen: b = (2, 4, 2). "
+        "Die Verschlingung ist eine Einbettungseigenschaft, keine Betti-Zahl.",
+        2, 2, 2, "Glieder",
+    ),
+    "chain": ShapeSpec(
+        "Torus-Kette · n Glieder", "Kette", (2, 4, 2), (2, 4, 2), False,
+        "n verschlungene Torusflächen: b = (n, 2n, n). "
+        "Homöomorph zur disjunkten Union von n Tori.",
+        2, 5, 2, "Glieder",
+    ),
+    "borromean": ShapeSpec(
+        "Borromäische Ringe", "Borrom.", (3, 6, 3), (3, 6, 3), False,
+        "Drei paarweise nicht verschlungene, insgesamt aber verschlungene Torusflächen: b = (3, 6, 3).",
+        3, 3, 3, "Glieder",
+    ),
+    "pants": ShapeSpec(
+        "Hosenfläche · n Löcher", "Hose", (1, 2, 0), (1, 2, 0), False,
+        "S² mit n Randkreisen: b = (1, n−1, 0). n=3 ist die klassische Hose; "
+        "2g−2 Hosen zerlegen eine geschlossene Genus-g-Fläche.",
+        2, 6, 3, "Löcher",
+    ),
+    "genus": ShapeSpec(
+        "Genus-g-Fläche", "Genus", (1, 4, 1), (1, 4, 1), False,
+        "Geschlossene orientierbare Fläche vom Geschlecht g: b = (1, 2g, 1). "
+        "Hosenzerlegung: 2g−2 Hosen für g ≥ 2.",
+        2, 4, 2, "g",
+    ),
+    "torusknot": ShapeSpec(
+        "Torusknoten T(2,q)", "T(2,q)", (1, 1, 0), (1, 1, 0), True,
+        "Torusknoten liegen als Knoten auf einem Torus; topologisch S¹, b = (1, 1, 0).",
+        2, 7, 3, "q",
     ),
 }
 
@@ -88,12 +127,25 @@ class ShapeInstance:
 
 
 def betti_for(kind: str, mode: str, n_param: int = 2) -> tuple[int, int, int]:
+    spec = SHAPE_SPECS[kind]
+    n = int(np.clip(n_param, spec.n_min, spec.n_max))
     if kind == "ntorus":
-        n = int(np.clip(n_param, 1, 2))
+        n = int(np.clip(n, 1, 2))
         if mode == "surface":
             return (1, n, n * (n - 1) // 2)
         return (1, 1, 0)
-    spec = SHAPE_SPECS[kind]
+    if kind == "chain":
+        return (n, 2 * n, n)
+    if kind == "pants":
+        return (1, n - 1, 0)
+    if kind == "genus":
+        return (1, 2 * n, 1)
+    if kind == "hopf":
+        return (2, 4, 2)
+    if kind == "borromean":
+        return (3, 6, 3)
+    if kind == "torusknot":
+        return (1, 1, 0)
     return spec.betti_volume if mode == "volume" else spec.betti_surface
 
 
@@ -108,6 +160,10 @@ def shape_metadata() -> dict[str, Any]:
                 "betti_volume": list(spec.betti_volume),
                 "supports_volume": spec.supports_volume,
                 "formula": spec.formula,
+                "n_min": spec.n_min,
+                "n_max": spec.n_max,
+                "n_default": spec.n_default,
+                "n_label": spec.n_label,
             }
             for key, spec in SHAPE_SPECS.items()
         },
@@ -193,13 +249,20 @@ def _make_instance(
     rng: np.random.Generator,
     n_param: int = 2,
 ) -> ShapeInstance:
+    spec = SHAPE_SPECS[kind]
     if mode == "auto":
-        mode = "surface" if rng.random() < 0.74 or not SHAPE_SPECS[kind].supports_volume else "volume"
-    n = int(np.clip(n_param, 1, 2))
+        mode = "surface" if rng.random() < 0.74 or not spec.supports_volume else "volume"
+    if mode == "volume" and not spec.supports_volume:
+        mode = "surface"
+    n = int(np.clip(n_param, spec.n_min, spec.n_max))
     if kind == "circle":
         ratio = float(rng.uniform(0.12, 0.24))
-    elif kind in ("torus", "ntorus"):
-        ratio = float(rng.uniform(0.24, 0.42))
+    elif kind in ("torus", "ntorus", "genus"):
+        ratio = float(rng.uniform(0.18, 0.30) if kind == "genus" else rng.uniform(0.24, 0.42))
+    elif kind in ("hopf", "chain", "borromean"):
+        ratio = float(rng.uniform(0.14, 0.19))
+    elif kind == "torusknot":
+        ratio = float(rng.uniform(0.08, 0.13))
     elif kind == "cylinder":
         ratio = float(rng.uniform(0.45, 0.65))
     else:
@@ -324,6 +387,171 @@ def _sample_mobius(inst: ShapeInstance, count: int, rng: np.random.Generator) ->
     return pts
 
 
+
+def _tube_around_curve(
+    curve, count: int, radius: float, rng: np.random.Generator
+) -> np.ndarray:
+    """Sample the surface of a tube around a closed parametric curve."""
+    t = rng.uniform(0.0, TAU, count)
+    phi = rng.uniform(0.0, TAU, count)
+    eps = 1e-3
+    points = np.asarray(curve(t), dtype=np.float64)
+    tangent = np.asarray(curve(t + eps), dtype=np.float64) - np.asarray(
+        curve(t - eps), dtype=np.float64
+    )
+    tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-12)
+    ref = np.tile(np.array([0.0, 0.0, 1.0]), (count, 1))
+    normal = np.cross(tangent, ref)
+    bad = np.linalg.norm(normal, axis=1) < 1e-7
+    if np.any(bad):
+        normal[bad] = np.cross(tangent[bad], np.array([1.0, 0.0, 0.0]))
+    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-12)
+    binormal = np.cross(tangent, normal)
+    binormal /= np.maximum(np.linalg.norm(binormal, axis=1, keepdims=True), 1e-12)
+    return points + radius * (
+        np.cos(phi)[:, None] * normal + np.sin(phi)[:, None] * binormal
+    )
+
+
+def _circle_curve(center, e1, e2, radius):
+    center = np.asarray(center, dtype=np.float64)
+    e1 = np.asarray(e1, dtype=np.float64)
+    e2 = np.asarray(e2, dtype=np.float64)
+
+    def curve(t):
+        return center + radius * (
+            np.cos(t)[:, None] * e1 + np.sin(t)[:, None] * e2
+        )
+
+    return curve
+
+
+def _sample_linked_tori(inst: ShapeInstance, count: int, rng: np.random.Generator, links: int) -> np.ndarray:
+    links = max(2, links)
+    radius = inst.size * 0.62
+    tube = inst.size * inst.ratio
+    counts = [0] * links
+    for idx in range(count):
+        counts[idx % links] += 1
+    pieces = []
+    for idx in range(links):
+        center = np.array([idx * radius, 0.0, 0.0])
+        if idx % 2 == 0:
+            curve = _circle_curve(center, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], radius)
+        else:
+            curve = _circle_curve(center, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], radius)
+        pieces.append(_tube_around_curve(curve, counts[idx], tube, rng))
+    return np.vstack(pieces)
+
+
+def _sample_borromean(inst: ShapeInstance, count: int, rng: np.random.Generator) -> np.ndarray:
+    radius = inst.size * 0.58
+    tube = inst.size * inst.ratio
+    counts = [0, 0, 0]
+    for idx in range(count):
+        counts[idx % 3] += 1
+    curves = [
+        _circle_curve([0.0, 0.0, 0.0], [1, 0, 0], [0, 1, 0], radius),
+        _circle_curve([radius, 0.0, 0.0], [1, 0, 0], [0, 0, 1], radius),
+        _circle_curve([0.0, radius, 0.0], [0, 1, 0], [0, 0, 1], radius),
+    ]
+    return np.vstack(
+        [_tube_around_curve(curve, counts[idx], tube, rng) for idx, curve in enumerate(curves)]
+    )
+
+
+def _sample_pants(inst: ShapeInstance, count: int, rng: np.random.Generator) -> np.ndarray:
+    holes = int(np.clip(inst.n_param, 2, 6))
+    # Fibonacci directions for the removed spherical caps.
+    indices = np.arange(holes) + 0.5
+    phi = np.arccos(1.0 - 2.0 * indices / holes)
+    theta = pi * (1.0 + 5.0 ** 0.5) * indices
+    axes = np.column_stack(
+        [np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)]
+    )
+    cap_angle = 0.50 if holes <= 3 else 0.42
+    threshold = np.cos(cap_angle)
+    accepted = []
+    need = count
+    for _ in range(80):
+        direction = rng.normal(size=(max(need * 5, 64), 3))
+        direction /= np.maximum(np.linalg.norm(direction, axis=1, keepdims=True), 1e-12)
+        keep = np.all(direction @ axes.T < threshold, axis=1)
+        if np.any(keep):
+            accepted.append(direction[keep])
+            need = count - sum(len(part) for part in accepted)
+        if need <= 0:
+            break
+    if not accepted:
+        return _sample_sphere(inst, count, rng)
+    out = np.vstack(accepted)
+    if len(out) < count:
+        out = np.vstack([out, out[rng.integers(0, len(out), count - len(out))]])
+    return out[:count] * inst.size
+
+
+def _sample_cylinder_x(
+    start: float, end: float, radius: float, count: int, rng: np.random.Generator
+) -> np.ndarray:
+    theta = rng.uniform(0.0, TAU, count)
+    x = rng.uniform(start, end, count)
+    return np.column_stack(
+        [x, radius * np.cos(theta), radius * np.sin(theta)]
+    )
+
+
+def _sample_genus(inst: ShapeInstance, count: int, rng: np.random.Generator) -> np.ndarray:
+    genus = int(np.clip(inst.n_param, 2, 4))
+    major = inst.size * 0.50
+    minor = inst.size * max(0.16, inst.ratio)
+    gap = inst.size * 0.34
+    spacing = 2.0 * major + gap
+    centers = [(idx - (genus - 1) / 2.0) * spacing for idx in range(genus)]
+    parts = []
+    for center in centers:
+        parts.append(
+            _sample_torus_surface(
+                max(10, count // (genus + max(1, genus - 1))),
+                major,
+                minor,
+                rng,
+            )
+            + np.array([center, 0.0, 0.0])
+        )
+    connector_r = minor * 0.78
+    for idx in range(genus - 1):
+        left = centers[idx] + major
+        right = centers[idx + 1] - major
+        parts.append(
+            _sample_cylinder_x(
+                left,
+                right,
+                connector_r,
+                max(8, count // (2 * genus)),
+                rng,
+            )
+        )
+    out = np.vstack(parts)
+    if len(out) < count:
+        out = np.vstack([out, out[rng.integers(0, len(out), count - len(out))]])
+    return out[:count]
+
+
+def _sample_torusknot(inst: ShapeInstance, count: int, rng: np.random.Generator) -> np.ndarray:
+    q = int(np.clip(inst.n_param, 2, 7))
+    major = inst.size * 0.68
+    minor = inst.size * 0.26
+    tube = inst.size * max(0.045, inst.ratio * 0.55)
+    curve = lambda t: np.column_stack(
+        [
+            (major + minor * np.cos(q * t)) * np.cos(2.0 * t),
+            (major + minor * np.cos(q * t)) * np.sin(2.0 * t),
+            minor * np.sin(q * t),
+        ]
+    )
+    return _tube_around_curve(curve, count, tube, rng)
+
+
 def sample_instance_points(
     inst: ShapeInstance, count: int, rng: np.random.Generator
 ) -> np.ndarray:
@@ -341,6 +569,18 @@ def sample_instance_points(
         return _sample_trefoil(inst, count, rng)
     if inst.kind == "mobius":
         return _sample_mobius(inst, count, rng)
+    if inst.kind == "hopf":
+        return _sample_linked_tori(inst, count, rng, 2)
+    if inst.kind == "chain":
+        return _sample_linked_tori(inst, count, rng, int(inst.n_param))
+    if inst.kind == "borromean":
+        return _sample_borromean(inst, count, rng)
+    if inst.kind == "pants":
+        return _sample_pants(inst, count, rng)
+    if inst.kind == "genus":
+        return _sample_genus(inst, count, rng)
+    if inst.kind == "torusknot":
+        return _sample_torusknot(inst, count, rng)
     return _sample_torus(inst, count, rng)
 
 
@@ -389,6 +629,14 @@ def _bounding_radius(inst: ShapeInstance, pts: np.ndarray | None = None) -> floa
         return inst.size * 1.42
     if inst.kind == "mobius":
         return inst.size * 1.08
+    if inst.kind in ("hopf", "chain", "borromean"):
+        return inst.size * 2.2
+    if inst.kind == "pants":
+        return inst.size
+    if inst.kind == "genus":
+        return inst.size * (1.2 + 0.55 * max(1, inst.n_param))
+    if inst.kind == "torusknot":
+        return inst.size * 1.35
     return inst.size
 
 

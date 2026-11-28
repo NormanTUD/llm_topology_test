@@ -4,7 +4,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ShapeKind = Literal["circle", "sphere", "torus", "ntorus", "cylinder", "trefoil", "mobius"]
+ShapeKind = Literal[
+    "circle", "sphere", "torus", "ntorus", "cylinder", "trefoil", "mobius",
+    "hopf", "chain", "borromean", "pants", "genus", "torusknot",
+]
 ShapeMode = Literal["surface", "volume"]
 Activation = Literal["relu", "leaky_relu", "tanh", "gelu", "silu", "sigmoid", "sin"]
 Optimizer = Literal["adam", "adamw", "sgd"]
@@ -23,9 +26,9 @@ class ShapeRow(BaseModel):
     size_min: float = Field(0.6, gt=0.01, le=100.0)
     size_max: float = Field(1.0, gt=0.01, le=100.0)
     mode: ShapeMode = "surface"
-    n: int = Field(2, ge=1, le=2, description="n für n-Torus (1 oder 2, 3D-Embedding)")
-    n_min: int | None = Field(None, ge=1, le=2)
-    n_max: int | None = Field(None, ge=1, le=2)
+    n: int = Field(2, ge=1, le=7, description="Parameter n (n-Torus, Kettenglieder, Genus, Löcher, Torusknoten-q)")
+    n_min: int | None = Field(None, ge=1, le=7)
+    n_max: int | None = Field(None, ge=1, le=7)
 
     @model_validator(mode="after")
     def _ordered(self) -> "ShapeRow":

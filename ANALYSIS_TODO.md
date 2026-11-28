@@ -24,8 +24,13 @@ Ziel: Die Analyse-Seite wird vom Allgemeinen zum Speziellen umgebaut. Jede spät
 - [x] **Tests/Smoke**: Unit-Tests, JS-Syntax, Browser-Smoke (Desktop/Mobile), keine Konsolenfehler, responsive ohne Overflow.
 - [x] **README**: Neuen Analyse-Workflow, Untertabs, Flug, Circuit, Farbmodi und Fast/Deep dokumentieren.
 - [x] **Abschluss**: `git add`, `git commit` nach erfolgreichen Tests und Browser-Smoke.
-- [ ] **Push**: `git push` blockiert, weil in der Umgebung keine GitHub-Credentials, kein `gh` und kein SSH vorhanden sind.
 - [x] **Batch-Fehlerhitze**: Trainings-Karten komplett nach Fehler einfärben (grün = 0, gelb = mittel, rot = größter Fehler); perfekte Karten grün, schlechteste rot, dazwischen interpolierter Farbwert.
+
+## Nächste offene Tasks
+
+- [x] **Topologische Formen erweitern**: verschlungene Tori (Hopf-Link, Kette, Borromean), homöomorphe verschlungene Tori, Hosen/Pair-of-Pants, Hosenzerlegung/Genus-Flächen, Torusknoten; analytische Betti-Zahlen, UI-Auswahl, Presets, Farben, Test-Parser und Tests.
+- [x] **Batch-Virtualisierung**: Auf der Trainingsseite nur die tatsächlich sichtbaren Beispiel-Karten zeichnen; offscreen-Karten überspringen und beim Scrollen nachziehen, damit große Buffer nicht hängen.
+- [ ] **Push**: `git push` blockiert, weil in der Umgebung keine GitHub-Credentials, kein `gh` und kein SSH vorhanden sind.
 
 ## Aktueller Stand
 
@@ -35,5 +40,7 @@ Ziel: Die Analyse-Seite wird vom Allgemeinen zum Speziellen umgebaut. Jede spät
 - Modell-Summary, Layer-Tabelle, Flight-Animation, echte Methoden-Untertabs, große Saliency, Circuit-Reveal und Vorschau-Modal sind umgesetzt.
 - Hover-Erklärungen, Farbmodi und Achsenbeschriftungen sind in allen Analyse-Plots ergänzt.
 - Tests: 14/14 grün; Desktop-/Mobile-Browser-Smoke ohne JS-Fehler und ohne horizontalen Overflow.
-- Commit: `bda0524 feat: rebuild analysis cockpit with model summary, flight, circuit and explanations`.
+- Commit: `bda0524 feat: rebuild analysis cockpit with model summary, flight, circuit and explanations`; `91b5c6a feat: heat-color training batch cards by prediction error`.
+- Neue Topologien: Hopf-Link, Torus-Kette, Borromean, Hosen/Pants, Genus-g-Flächen und Torusknoten T(2,q) mit analytischen Betti-Zahlen und UI/Presets.
+- Batch-Karten werden nur noch im sichtbaren Viewport gezeichnet; offscreen bleiben sie stale und werden beim Scrollen nachgezogen.
 - Push offen: keine Credentials / kein `gh` / kein SSH in dieser Umgebung.

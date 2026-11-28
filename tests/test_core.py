@@ -73,6 +73,25 @@ class TopologyTests(unittest.TestCase):
             kinds = {entry["kind"] for entry in result["composition"]}
             self.assertEqual(kinds, {"circle"})
 
+    def test_new_topology_families(self):
+        cases = {
+            "hopf": (2, (2, 4, 2)),
+            "chain": (4, (4, 8, 4)),
+            "borromean": (3, (3, 6, 3)),
+            "pants": (4, (1, 3, 0)),
+            "genus": (3, (1, 6, 1)),
+            "torusknot": (5, (1, 1, 0)),
+        }
+        for kind, (n, betti) in cases.items():
+            result = sample(
+                [ShapeRow(type=kind, count_min=1, count_max=1, mode="surface", n=n, n_min=n, n_max=n)],
+                n=192,
+            )
+            self.assertEqual(result["betti"].tolist(), [float(v) for v in betti], kind)
+            self.assertEqual(result["instances"], 1)
+            self.assertTrue(np.isfinite(result["points"]).all())
+            self.assertGreaterEqual(len(np.unique(result["labels"])), 1)
+
     def test_ntorus_n_range(self):
         cfg = DataConfig(
             composition=[
