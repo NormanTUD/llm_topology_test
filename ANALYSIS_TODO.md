@@ -23,10 +23,16 @@ Ziel: Die Analyse-Seite wird vom Allgemeinen zum Speziellen umgebaut. Jede spät
 - [x] **Performance**: Fast/Deep-Probes, Caching, AbortController, Animation nur bei sichtbarem Tab; keine unnötigen Re-Renders.
 - [x] **Tests/Smoke**: Unit-Tests, JS-Syntax, Browser-Smoke (Desktop/Mobile), keine Konsolenfehler, responsive ohne Overflow.
 - [x] **README**: Neuen Analyse-Workflow, Untertabs, Flug, Circuit, Farbmodi und Fast/Deep dokumentieren.
-- [ ] **Abschluss**: `git add`, `git commit`, `git push` nach erfolgreichen Tests und Browser-Smoke.
+- [x] **Abschluss**: `git add`, `git commit` nach erfolgreichen Tests und Browser-Smoke.
+- [ ] **Push**: `git push` blockiert, weil in der Umgebung keine GitHub-Credentials, kein `gh` und kein SSH vorhanden sind.
 
 ## Aktueller Stand
 
-- Backend-Helfer `_align_coords` und `_circuits` sind in `app/analysis.py` angelegt, aber noch nicht in `analyze_mechanism` verdrahtet.
-- Bestehende Analyse hat bereits Überblick, Landschaft, Fehler-Explorer, Farbmodi, TDA-Diagramm, Hover auf PCA, Fast/Deep und Caching.
-- Nächster Schritt: Backend-Verdrahtung (Journey-3D, `separable_from`, Circuit), dann HTML/JS auf echte Untertabs umbauen.
+- Analyse ist auf echte Untertabs umgebaut: Überblick, Modell, Layer, Flug, Sonde, Mechanik, Circuit, Fehler.
+- Globaler Kontext sitzt oben; alle späteren Tabs hängen davon ab.
+- Backend liefert alignment-normalisierte 3D-Journeys, `separable_from` und Circuit-Daten; alles wird pro Step gecacht.
+- Modell-Summary, Layer-Tabelle, Flight-Animation, echte Methoden-Untertabs, große Saliency, Circuit-Reveal und Vorschau-Modal sind umgesetzt.
+- Hover-Erklärungen, Farbmodi und Achsenbeschriftungen sind in allen Analyse-Plots ergänzt.
+- Tests: 14/14 grün; Desktop-/Mobile-Browser-Smoke ohne JS-Fehler und ohne horizontalen Overflow.
+- Commit: `bda0524 feat: rebuild analysis cockpit with model summary, flight, circuit and explanations`.
+- Push offen: keine Credentials / kein `gh` / kein SSH in dieser Umgebung.
