@@ -113,9 +113,12 @@ python3 run.py --check
 - **Netz konfigurieren**: Standard ist ein **DeepSets**-Encoder (gemeinsames
   denses Netz pro Punkt, mean+max-Pooling, danach ein konfigurierbarer Dense-
   Head) – permutationsinvariant und deutlich robuster als flaches Ausrollen.
-  Alternativ `Flach (MLP)` über alle `N*3` Koordinaten. Layer-Anzahl und Breite
-  des Heads als Range (pro Run gezogen) oder manuell; Aktivierungen `relu`,
-  `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
+  Alternativ `Flach (MLP)` über alle `N*3` Koordinaten. Im `Data`-Tab gibt es
+  dafür einen **Layer-Editor**: pro Hidden-Layer ein Karte mit Neuronen-Slider
+  und -Zahl, Layer hinzufügen/entfernen, Architektur-Presets (Schlank, Mittel,
+  Pyramide, Sandwich, Tief) und live geschätzte Parameterzahl. Alternativ
+  `Range (auto)` mit Layer-/Breiten-Range oben in der Hyperparameter-Leiste.
+  Aktivierungen `relu`, `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
 - **Live-Training**: Loss, Validierungs-Loss, MAE, Exact-Match, Steps/s,
   Parameterzahl, Architektur, drehbare 3D-Punktwolke und Datensatz-Galerie.
 - **TDA**: benötigt `ripser`; auf glibc wird es beim ersten Start automatisch
@@ -128,7 +131,9 @@ python3 run.py --check
   wechselt. Die Methoden-Chips erklären die aktuelle Messung am Beispiel.
   Grundlagen: Alain & Bengio 2017 (Probes), Kornblith et al. 2019 (CKA),
   Naitzat et al. 2020 und Rieck et al. 2019 (TDA), Zaheer et al. 2017
-  (DeepSets). Für frühe Sprünge Steps/s drosseln.
+  (DeepSets). Für frühe Sprünge Steps/s drosseln. Automatische Probe-Sweeps
+  laufen nur während des Trainings; bei Pause/Idle bleibt nur der manuelle
+  Button.
 - **Sofortiges Pausieren**: Der Pause-Klick setzt die UI sofort auf pausiert;
   der Server stoppt nach dem aktuellen Schritt am nächsten sicheren Punkt.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables

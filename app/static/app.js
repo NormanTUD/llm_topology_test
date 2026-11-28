@@ -387,7 +387,7 @@ function hydrateForm() {
   $("#layers-max").value = cfg.net.layers_max;
   $("#width-min").value = cfg.net.width_min;
   $("#width-max").value = cfg.net.width_max;
-  $("#manual-widths").value = (cfg.net.manual_widths || []).join(", ");
+  renderLayerEditor(cfg.net.manual_widths || []);
   $("#activation").value = cfg.net.activation;
 
   setSlider("#rot-jitter", "#rot-val", cfg.data.rotate_jitter, true);
@@ -426,10 +426,13 @@ function setSlider(inputSel, labelSel, value, percent) {
 function collectConfig() {
   const base = state.config ? JSON.parse(JSON.stringify(state.config)) : {};
   const composition = readComposition();
+  const editorWidths = readLayerEditor();
   const manualRaw = $("#manual-widths").value.trim();
-  const manualWidths = manualRaw
-    ? manualRaw.split(/[,\s]+/).map((v) => parseInt(v, 10)).filter(Number.isFinite)
-    : [];
+  const manualWidths = editorWidths.length
+    ? editorWidths
+    : (manualRaw
+      ? manualRaw.split(/[,\s]+/).map((v) => parseInt(v, 10)).filter(Number.isFinite)
+      : []);
   return {
     ...base,
     data: {
@@ -650,7 +653,7 @@ function activateTab(name) {
     populateAnalysisSamples();
     renderConfusion($("#confusion-grid"), state.snapshot?.confusion);
     refreshAnalysis(true);
-    scheduleMechanismRefresh(true);
+    if (state.snapshot?.running) scheduleMechanismRefresh(true);
   } else if (name === "models") {
     updateModelDetails();
   }
@@ -895,6 +898,10 @@ function renderMechanismMethod(data) {
 }
 
 function scheduleMechanismRefresh(force = false) {
+  // Probe sweeps are expensive and only meaningful while the model is
+  // changing. Paused/idle training must not trigger them automatically;
+  // the "Mechanik analysieren" button still allows manual inspection.
+  if (!state.snapshot?.running) return;
   if (!state.mechanismLive || state.activeTab !== "analysis" || state.mechanismLoading) return;
   const now = performance.now();
   if (!force && now - (state.mechanismLast || 0) < 4000) return;
@@ -1500,6 +1507,136 @@ function markPausedLocally() {
   renderStatus(state.snapshot);
 }
 
+function layerEditorInputDim() {
+  const encoder = $("#encoder")?.value || "deepsets";
+  const encWidth = toInt($("#encoder-width")?.value, 64);
+  const nPoints = toInt($("#n-points")?.value, 128);
+  return encoder === "deepsets" ? 2 * encWidth : nPoints * 3;
+}
+
+function readLayerEditor() {
+  return $$("#layer-editor .layer-number")
+    .map((input) => clamp(toInt(input.value, 128), 8, 2048))
+    .slice(0, 8);
+}
+
+function estimateLayerParams(widths) {
+  const inputDim = layerEditorInputDim();
+  let total = 0;
+  let prev = inputDim;
+  for (const width of widths) {
+    total += prev * width + width;
+    prev = width;
+  }
+  total += prev * 3 + 3;
+  const encoder = $("#encoder")?.value || "deepsets";
+  if (encoder === "deepsets") {
+    const enc = toInt($("#encoder-width")?.value, 64);
+    total += 3 * enc + enc + enc * enc + enc;
+  }
+  return total;
+}
+
+function updateLayerEditorMeta() {
+  const widths = readLayerEditor();
+  const inputDim = layerEditorInputDim();
+  const dim = $("#layer-input-dim");
+  const params = $("#layer-param-estimate");
+  if (dim) dim.textContent = `Input ${fmtInt(inputDim)} · Output 3`;
+  if (params) params.textContent = `≈ ${fmtInt(estimateLayerParams(widths))} Parameter`;
+  const add = $("#btn-add-layer");
+  if (add) add.disabled = widths.length >= 8;
+  const hidden = $("#manual-widths");
+  if (hidden) hidden.value = widths.join(", ");
+}
+
+function renderLayerEditor(widths) {
+  const editor = $("#layer-editor");
+  if (!editor) return;
+  const values = (widths || []).map((w) => clamp(toInt(w, 128), 8, 2048)).slice(0, 8);
+  if (!values.length) {
+    editor.innerHTML = `<div class="empty-small">Keine Hidden-Layer – das Netz ist linear.</div>`;
+    updateLayerEditorMeta();
+    return;
+  }
+  const inputDim = layerEditorInputDim();
+  editor.innerHTML = values.map((width, index) => {
+    const layerInput = index === 0 ? inputDim : values[index - 1];
+    const pct = Math.max(4, Math.min(100, (Math.log(width / 8) / Math.log(2048 / 8)) * 100));
+    return `<div class="layer-card" data-layer-index="${index}">
+      <div class="layer-card-head"><strong>Layer ${index + 1}</strong><small>${fmtInt(layerInput)} → ${fmtInt(width)}</small><button class="layer-del" type="button" title="Layer entfernen">×</button></div>
+      <div class="layer-width-row">
+        <input class="layer-range" type="range" min="8" max="2048" step="8" value="${width}" />
+        <input class="layer-number" type="number" min="8" max="2048" step="8" value="${width}" />
+      </div>
+      <div class="layer-bar"><i style="width:${pct}%"></i></div>
+      <div class="layer-card-foot">${fmtInt(width)} Neuronen</div>
+    </div>`;
+  }).join("");
+  updateLayerEditorMeta();
+}
+
+function updateLayerCard(card, value) {
+  const width = clamp(toInt(value, 128), 8, 2048);
+  const range = $(".layer-range", card);
+  const number = $(".layer-number", card);
+  if (range) range.value = width;
+  if (number) number.value = width;
+  const pct = Math.max(4, Math.min(100, (Math.log(width / 8) / Math.log(2048 / 8)) * 100));
+  const bar = $(".layer-bar i", card);
+  if (bar) bar.style.width = `${pct}%`;
+  const foot = $(".layer-card-foot", card);
+  if (foot) foot.textContent = `${fmtInt(width)} Neuronen`;
+  updateLayerEditorMeta();
+}
+
+function bindLayerEditor() {
+  $("#btn-add-layer")?.addEventListener("click", () => {
+    const widths = readLayerEditor();
+    if (widths.length >= 8) return;
+    widths.push(128);
+    renderLayerEditor(widths);
+    setArchMode("manual");
+    pushConfig();
+  });
+  $("#layer-editor")?.addEventListener("input", (ev) => {
+    const card = ev.target.closest(".layer-card");
+    if (!card) return;
+    if (ev.target.matches(".layer-range, .layer-number")) {
+      updateLayerCard(card, ev.target.value);
+      pushConfigSoon();
+    }
+  });
+  $("#layer-editor")?.addEventListener("change", (ev) => {
+    if (ev.target.matches(".layer-range, .layer-number")) pushConfigSoon.flush();
+  });
+  $("#layer-editor")?.addEventListener("click", (ev) => {
+    const del = ev.target.closest(".layer-del");
+    if (!del) return;
+    const card = del.closest(".layer-card");
+    const index = toInt(card?.dataset.layerIndex, 0);
+    const widths = readLayerEditor();
+    widths.splice(index, 1);
+    renderLayerEditor(widths);
+    pushConfig();
+  });
+  $("#arch-presets")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-arch]");
+    if (!btn) return;
+    const widths = btn.dataset.arch.split(",").map((v) => toInt(v, 128));
+    renderLayerEditor(widths);
+    setArchMode("manual");
+    pushConfig();
+  });
+  // Dependent input dimension (encoder / encoder width / N points).
+  ["encoder", "encoder-width", "n-points"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("input", () => renderLayerEditor(readLayerEditor()));
+    el.addEventListener("change", () => renderLayerEditor(readLayerEditor()));
+  });
+}
+
 /* --------------------------------------------------------------- controls */
 function bindControls() {
   $("#btn-start").addEventListener("click", async () => {
@@ -1670,6 +1807,7 @@ function bindControls() {
   bindAnalysisControls();
   bindTestControls();
   bindMechanismControls();
+  bindLayerEditor();
 
   $("#view-rotate").addEventListener("change", (ev) => {
     setViewerAutoRotate(ev.target.checked);
@@ -1895,7 +2033,7 @@ function applySnapshot(snapshot, opts = {}) {
     if (state.analysis.auto && !snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
       refreshAnalysis(false);
     }
-    if (!snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
+    if (snapshot.running && !snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
       scheduleMechanismRefresh(false);
     }
   }

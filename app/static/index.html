@@ -265,11 +265,26 @@
             </div>
             <div class="hint-box" style="margin-top:-1px;margin-bottom:10px">DeepSets: gemeinsames denses Netz pro Punkt + mean/max-Pooling, permutationsinvariant. Layer &amp; Breite unten gelten für den Head.</div>
             <div class="segmented" id="arch-mode">
-              <button type="button" data-value="range" class="active">Range</button>
-              <button type="button" data-value="manual">Manuell</button>
+              <button type="button" data-value="range" class="active">Range (auto)</button>
+              <button type="button" data-value="manual">Layer-Editor</button>
             </div>
             <div id="arch-manual" class="hidden">
-              <label class="field"><span>Hidden widths (Komma-getrennt)</span><input id="manual-widths" type="text" placeholder="256, 128, 64" /></label>
+              <div class="layer-editor-head"><span>Layer-Stack</span><span class="micro">Neuronen pro Dense-Layer</span></div>
+              <div class="arch-preset-row" id="arch-presets">
+                <button type="button" class="mini-btn" data-arch="64,64">Schlank</button>
+                <button type="button" class="mini-btn" data-arch="128,128">Mittel</button>
+                <button type="button" class="mini-btn" data-arch="256,128,64">Pyramide</button>
+                <button type="button" class="mini-btn" data-arch="256,64,256">Sandwich</button>
+                <button type="button" class="mini-btn" data-arch="256,256,128,64">Tief</button>
+              </div>
+              <div id="layer-editor" class="layer-editor"></div>
+              <div class="layer-editor-foot">
+                <button id="btn-add-layer" class="mini-btn" type="button">+ Layer</button>
+                <span id="layer-input-dim" class="micro">Input –</span>
+                <span id="layer-param-estimate" class="micro">≈ – Parameter</span>
+              </div>
+              <input id="manual-widths" type="hidden" />
+              <div class="hint-box">Jeder Baustein ist ein Dense-Layer; Zahl = Neuronen. Der Output bleibt 3 (b₀,b₁,b₂).</div>
             </div>
             <div class="hint-box">Layer-Anzahl, Breite und Aktivierung stehen oben in der Hyperparameter-Leiste.</div>
             <div class="arch-strip" id="arch-strip"><span class="empty-small">Architektur wird beim Start gezogen</span></div>
@@ -413,7 +428,7 @@
           <div class="mechanism-timeline-head"><span>PROBE-MAE ÜBER TRAINING</span><span id="mechanism-timeline-info">–</span></div>
           <div class="lab-canvas-wrap short"><canvas id="mechanism-timeline"></canvas></div>
           <div id="mechanism-events" class="mechanism-events"></div>
-          <div class="hint-box">Methoden: Ridge-Probes (Alain &amp; Bengio 2017), kNN-Probes, lineare CKA (Kornblith et al. 2019), effektive Dimension, TDA (Naitzat et al. 2020; Rieck et al. 2019). Probes werden per Kreuzvalidierung auf den Datensatz-Aktivierungen geschätzt.</div>
+          <div class="hint-box">Methoden: Ridge-Probes (Alain &amp; Bengio 2017), kNN-Probes, lineare CKA (Kornblith et al. 2019), effektive Dimension, TDA (Naitzat et al. 2020; Rieck et al. 2019). Probes werden per Kreuzvalidierung auf den Datensatz-Aktivierungen geschätzt. Live-Probes laufen nur während des Trainings; pausiert werden sie nur manuell gestartet.</div>
         </div>
       </section>
     </div>
