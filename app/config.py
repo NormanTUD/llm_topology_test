@@ -24,6 +24,8 @@ class ShapeRow(BaseModel):
     size_max: float = Field(1.0, gt=0.01, le=100.0)
     mode: ShapeMode = "surface"
     n: int = Field(2, ge=1, le=2, description="n für n-Torus (1 oder 2, 3D-Embedding)")
+    n_min: int | None = Field(None, ge=1, le=2)
+    n_max: int | None = Field(None, ge=1, le=2)
 
     @model_validator(mode="after")
     def _ordered(self) -> "ShapeRow":
@@ -31,6 +33,13 @@ class ShapeRow(BaseModel):
             raise ValueError("count_max muss >= count_min sein")
         if self.size_max < self.size_min:
             raise ValueError("size_max muss >= size_min sein")
+        if self.n_min is None:
+            self.n_min = int(self.n)
+        if self.n_max is None:
+            self.n_max = int(self.n)
+        if self.n_max < self.n_min:
+            raise ValueError("n_max muss >= n_min sein")
+        self.n = int(self.n_max)
         return self
 
 
@@ -44,7 +53,8 @@ class DataConfig(BaseModel):
     composition: list[ShapeRow] = Field(default_factory=_default_composition, max_length=16)
     auto_mix: bool = False
     n_points: int = Field(128, ge=32, le=4096)
-    dataset_size: int = Field(50, ge=1, le=512)
+    dataset_size: int = Field(100, ge=1, le=512)
+    new_ratio: float = Field(0.2, ge=0.0, le=1.0)
     noise: float = Field(0.0, ge=0.0, le=0.3)
     deform: float = Field(0.0, ge=0.0, le=1.0)
     stretch: float = Field(0.0, ge=0.0, le=1.0)

@@ -171,13 +171,15 @@ def _sample_composition(cfg: DataConfig, rng: np.random.Generator) -> list[Shape
                 if len(instances) >= cap:
                     break
                 size = float(rng.uniform(row.size_min, row.size_max))
-                instances.append(_make_instance(row.type, row.mode, size, rng, n_param=row.n))
+                n_choice = int(rng.integers(int(row.n_min or row.n), int(row.n_max or row.n) + 1))
+                instances.append(_make_instance(row.type, row.mode, size, rng, n_param=n_choice))
     else:
         for row in cfg.composition:
             count = int(rng.integers(row.count_min, row.count_max + 1))
             for _ in range(count):
                 size = float(rng.uniform(row.size_min, row.size_max))
-                instances.append(_make_instance(row.type, row.mode, size, rng, n_param=row.n))
+                n_choice = int(rng.integers(int(row.n_min or row.n), int(row.n_max or row.n) + 1))
+                instances.append(_make_instance(row.type, row.mode, size, rng, n_param=n_choice))
     if not instances:
         instances.append(_make_instance("torus", "surface", 1.0, rng))
     rng.shuffle(instances)

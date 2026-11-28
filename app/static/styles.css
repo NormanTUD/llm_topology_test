@@ -1090,3 +1090,17 @@ textarea:focus { border-color: rgba(34, 211, 238, 0.5); box-shadow: 0 0 0 3px rg
 .layer-editor-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 7px; }
 .layer-editor-foot .micro { margin-left: auto; font-size: 8px; }
 .layer-editor-foot .micro + .micro { margin-left: 0; }
+
+/* ------------------------------------------------------- model builder */
+.model-builder-page .model-net-scroll { padding: 0 16px 18px; overflow: visible; max-height: none; }
+.model-builder-page .panel { max-height: none; }
+.model-builder-page .group { margin-bottom: 0; border-color: rgba(34,211,238,.14); }
+.model-builder-page .arch-strip { margin-top: 12px; }
+.model-builder-page .layer-editor { max-width: 980px; }
+.model-builder-page .layer-card { max-width: 980px; }
+.confusion-explain { padding: 0 16px 8px; font-size: 9px; line-height: 1.55; color: var(--dim); }
+.comp-npair { display: none; align-items: center; gap: 2px; flex: 0 0 auto; }
+.comp-row.is-ntorus .comp-npair { display: flex; }
+.comp-npair span { font-size: 7.5px; color: var(--dim); text-transform: uppercase; }
+.comp-npair i { font-style: normal; color: var(--dim); font-size: 9px; }
+.comp-npair input { width: 34px; height: 29px; padding: 0 2px; text-align: center; font-size: 10px; }

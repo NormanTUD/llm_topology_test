@@ -20,7 +20,7 @@ session = TrainingSession()
 
 class TestRequest(BaseModel):
     data: DataConfig
-    count: int = 24
+    count: int = 100
     seed: int = 12345
     augment: bool = True
 

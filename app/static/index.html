@@ -61,10 +61,11 @@
   </header>
 
   <nav class="tabbar" aria-label="Bereiche">
-    <button class="tab-btn active" data-tab="train">Training</button>
-    <button class="tab-btn" data-tab="data">Data</button>
-    <button class="tab-btn" data-tab="analysis">Analyse</button>
+    <button class="tab-btn active" data-tab="data">Data</button>
+    <button class="tab-btn" data-tab="model">Model</button>
+    <button class="tab-btn" data-tab="train">Training</button>
     <button class="tab-btn" data-tab="test">Unseen-Test</button>
+    <button class="tab-btn" data-tab="analysis">Analyse</button>
     <button class="tab-btn" data-tab="models">Modelle</button>
   </nav>
 
@@ -74,14 +75,11 @@
     <label class="hyper-field"><span>LR</span><input id="lr" type="number" min="0.000001" max="1" step="0.0001" /></label>
     <label class="hyper-field"><span>Batch</span><input id="batch-size" type="number" min="1" max="512" step="1" /></label>
     <label class="hyper-field"><span>Loss</span><select id="loss"><option value="mse">MSE</option><option value="huber">Huber</option></select></label>
-    <label class="hyper-field"><span>Layer</span><span class="hyper-pair"><input id="layers-min" type="number" min="0" max="6" /><i>–</i><input id="layers-max" type="number" min="0" max="6" /></span></label>
-    <label class="hyper-field"><span>Breite</span><span class="hyper-pair"><input id="width-min" type="number" min="8" max="2048" step="8" /><i>–</i><input id="width-max" type="number" min="8" max="2048" step="8" /></span></label>
-    <label class="hyper-field"><span>Activation</span><select id="activation"><option value="relu">ReLU</option><option value="leaky_relu">Leaky ReLU</option><option value="tanh">Tanh</option><option value="gelu">GELU</option><option value="silu">SiLU</option><option value="sigmoid">Sigmoid</option><option value="sin">Sin</option></select></label>
     <label class="hyper-field"><span>Steps/s</span><input id="steps-per-sec" type="number" min="0" max="2000" step="1" /></label>
-    <div class="hyper-note">Netz-Details &amp; Daten im <b>Data</b>-Tab</div>
+    <div class="hyper-note">Architektur im <b>Model</b>-Tab · Daten im <b>Data</b>-Tab</div>
   </div>
 
-  <div id="tab-train" class="tab-panel active">
+  <div id="tab-train" class="tab-panel">
   <main class="layout train-layout">
 
 
@@ -148,6 +146,7 @@
           <div class="card-head"><div><span class="eyebrow">DIAGNOSE</span><h3>Wie gut ist er?</h3></div><div class="chip-soft" id="diagnosis-exact">–</div></div>
           <div id="diagnosis-text" class="diagnosis-text">Noch keine Vorhersagen.</div>
           <div id="training-confusion" class="confusion-grid compact"></div>
+          <div class="confusion-explain">Zeilen = wahrer Betti-Wert, Spalten = vorhergesagter Betti-Wert. Werte über 3 sind keine Raumdimensionen, sondern Betti-Zahlen (z. B. b₁ = 7 bedeutet 7 unabhängige Schleifen).</div>
         </section>
 
         <section class="card chart-card">
@@ -202,7 +201,7 @@
       <div class="panel-head">
         <div><div class="eyebrow">DATENSATZ &amp; BATCH</div><h2>Alle Beispiele</h2></div>
         <div class="batch-tools">
-          <span class="chip-soft" id="batch-info">Datensatz 50 · Batch 0/32 · Epoche 0</span>
+          <span class="chip-soft" id="batch-info">Buffer 0/100 · Batch 0/32 · 20% neu</span>
           <label class="batch-quick">Batch <input id="batch-size-quick" type="number" min="1" max="512" step="1" /></label>
           <button id="btn-batch-live" class="mini-toggle active" type="button">Live-Batch</button>
         </div>
@@ -213,9 +212,9 @@
   </main>
   </div>
 
-  <section id="tab-data" class="tab-panel">
+  <section id="tab-data" class="tab-panel active">
     <div class="data-page">
-      <div class="lab-title"><div><div class="eyebrow">DATEN &amp; ARCHITEKTUR</div><h1>Alles konfigurieren</h1></div><div class="chip-soft">Presets, Formen, Netz, Augmentierung</div></div>
+      <div class="lab-title"><div><div class="eyebrow">DATEN</div><h1>Daten &amp; Formen</h1></div><div class="chip-soft">Presets, Formen, Augmentierung</div></div>
           <aside class="panel controls data-controls">
       <div class="panel-head">
         <div><div class="eyebrow">KONTROLLE</div><h2>Konfiguration</h2></div>
@@ -233,10 +232,15 @@
           <div class="group-body">
             <div class="field-row three">
               <label class="field"><span>Punkte</span><input id="n-points" type="number" min="32" max="4096" step="32" /></label>
-              <label class="field"><span>Beispiele</span><input id="dataset-size" type="number" min="1" max="512" step="1" /></label>
+              <label class="field"><span>Buffer max</span><input id="dataset-size" type="number" min="1" max="512" step="1" /></label>
               <label class="field"><span>Seed</span><input id="seed" type="number" min="0" step="1" /></label>
             </div>
-            <div class="micro" style="margin-top:-3px;margin-bottom:9px">Training nutzt genau diese Beispiele als festen Datensatz – sichtbar unten in der Galerie.</div>
+            <div class="micro" style="margin-top:-3px;margin-bottom:9px">Replay-Buffer: neue Beispiele werden gespeichert und random wieder eingemischt – sichtbar in der Galerie.</div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Neu-Anteil pro Batch</span><b id="new-ratio-val">20%</b></div>
+              <input id="new-ratio" type="range" min="0" max="1" step="0.05" />
+              <small>Rest kommt random aus dem gespeicherten Buffer; max. Buffer-Größe oben.</small>
+            </div>
 
             <label class="toggle-row">
               <span><strong>Auto-Mix</strong><small>zufällig aus den Zeilen ziehen</small></span>
@@ -252,48 +256,7 @@
         </details>
 
         <details class="group" open>
-          <summary><span class="group-index">02</span><span>Netz-Architektur</span><span class="chev">⌄</span></summary>
-          <div class="group-body">
-            <div class="field-row two">
-              <label class="field"><span>Punkt-Encoder</span>
-                <select id="encoder">
-                  <option value="deepsets">DeepSets</option>
-                  <option value="flatten">Flach (MLP)</option>
-                </select>
-              </label>
-              <label class="field"><span>Encoder-Breite</span><input id="encoder-width" type="number" min="8" max="512" step="8" /></label>
-            </div>
-            <div class="hint-box" style="margin-top:-1px;margin-bottom:10px">DeepSets: gemeinsames denses Netz pro Punkt + mean/max-Pooling, permutationsinvariant. Layer &amp; Breite unten gelten für den Head.</div>
-            <div class="segmented" id="arch-mode">
-              <button type="button" data-value="range" class="active">Range (auto)</button>
-              <button type="button" data-value="manual">Layer-Editor</button>
-            </div>
-            <div id="arch-manual" class="hidden">
-              <div class="layer-editor-head"><span>Layer-Stack</span><span class="micro">Neuronen pro Dense-Layer</span></div>
-              <div class="arch-preset-row" id="arch-presets">
-                <button type="button" class="mini-btn" data-arch="64,64">Schlank</button>
-                <button type="button" class="mini-btn" data-arch="128,128">Mittel</button>
-                <button type="button" class="mini-btn" data-arch="256,128,64">Pyramide</button>
-                <button type="button" class="mini-btn" data-arch="256,64,256">Sandwich</button>
-                <button type="button" class="mini-btn" data-arch="256,256,128,64">Tief</button>
-              </div>
-              <div id="layer-editor" class="layer-editor"></div>
-              <div class="layer-editor-foot">
-                <button id="btn-add-layer" class="mini-btn" type="button">+ Layer</button>
-                <span id="layer-input-dim" class="micro">Input –</span>
-                <span id="layer-param-estimate" class="micro">≈ – Parameter</span>
-              </div>
-              <input id="manual-widths" type="hidden" />
-              <div class="hint-box">Jeder Baustein ist ein Dense-Layer; Zahl = Neuronen. Der Output bleibt 3 (b₀,b₁,b₂).</div>
-            </div>
-            <div class="hint-box">Layer-Anzahl, Breite und Aktivierung stehen oben in der Hyperparameter-Leiste.</div>
-            <div class="arch-strip" id="arch-strip"><span class="empty-small">Architektur wird beim Start gezogen</span></div>
-            <div class="micro">Input <b id="in-dim">384</b> → Output <b>3</b> · <span id="param-count">–</span> Parameter</div>
-          </div>
-        </details>
-
-        <details class="group" open>
-          <summary><span class="group-index">03</span><span>Augmentierung</span><span class="chev">⌄</span></summary>
+          <summary><span class="group-index">02</span><span>Augmentierung</span><span class="chev">⌄</span></summary>
           <div class="group-body">
             <div class="slider-row">
               <div class="slider-head"><span>Rotation</span><b id="rot-val">100%</b></div>
@@ -325,7 +288,7 @@
         </details>
 
         <details class="group" open>
-          <summary><span class="group-index">04</span><span>Training</span><span class="chev">⌄</span></summary>
+          <summary><span class="group-index">03</span><span>Training</span><span class="chev">⌄</span></summary>
           <div class="group-body">
             <div class="hint-box">Optimizer, LR, Batch, Loss und Steps/s stehen oben in der Hyperparameter-Leiste.</div>
             <div class="field-row two">
@@ -346,12 +309,84 @@
         </details>
 
         <details class="group">
-          <summary><span class="group-index">05</span><span>Theorie &amp; Formeln</span><span class="chev">⌄</span></summary>
+          <summary><span class="group-index">04</span><span>Theorie &amp; Formeln</span><span class="chev">⌄</span></summary>
           <div class="group-body" id="theory-body"></div>
         </details>
 
       </div>
     </aside>
+    </div>
+  </section>
+
+  <section id="tab-model" class="tab-panel">
+    <div class="lab-page model-builder-page">
+      <div class="lab-title"><div><div class="eyebrow">MODELL</div><h1>Netz bauen</h1></div><div class="chip-soft">Encoder · Layer-Stack · Aktivierung</div></div>
+      <section class="panel">
+        <div class="control-scroll model-net-scroll">
+        <details class="group" open>
+          <summary><span class="group-index">02</span><span>Netz-Architektur</span><span class="chev">⌄</span></summary>
+          <div class="group-body">
+            <div class="field-row two">
+              <label class="field"><span>Punkt-Encoder</span>
+                <select id="encoder">
+                  <option value="deepsets">DeepSets</option>
+                  <option value="flatten">Flach (MLP)</option>
+                </select>
+              </label>
+              <label class="field"><span>Encoder-Breite</span><input id="encoder-width" type="number" min="8" max="512" step="8" /></label>
+            </div>
+            <div class="hint-box" style="margin-top:-1px;margin-bottom:10px">DeepSets: gemeinsames denses Netz pro Punkt + mean/max-Pooling, permutationsinvariant. Layer &amp; Breite gelten für den Head.</div>
+            <div class="segmented" id="arch-mode">
+              <button type="button" data-value="range" class="active">Range (auto)</button>
+              <button type="button" data-value="manual">Layer-Editor</button>
+            </div>
+            <div id="arch-range">
+              <div class="field-row two">
+                <label class="field"><span>Layer min</span><input id="layers-min" type="number" min="0" max="6" /></label>
+                <label class="field"><span>Layer max</span><input id="layers-max" type="number" min="0" max="6" /></label>
+              </div>
+              <div class="field-row two">
+                <label class="field"><span>Breite min</span><input id="width-min" type="number" min="8" max="2048" step="8" /></label>
+                <label class="field"><span>Breite max</span><input id="width-max" type="number" min="8" max="2048" step="8" /></label>
+              </div>
+            </div>
+            <div id="arch-manual" class="hidden">
+              <div class="layer-editor-head"><span>Layer-Stack</span><span class="micro">Neuronen pro Dense-Layer</span></div>
+              <div class="arch-preset-row" id="arch-presets">
+                <button type="button" class="mini-btn" data-arch="64,64">Schlank</button>
+                <button type="button" class="mini-btn" data-arch="128,128">Mittel</button>
+                <button type="button" class="mini-btn" data-arch="256,128,64">Pyramide</button>
+                <button type="button" class="mini-btn" data-arch="256,64,256">Sandwich</button>
+                <button type="button" class="mini-btn" data-arch="256,256,128,64">Tief</button>
+              </div>
+              <div id="layer-editor" class="layer-editor"></div>
+              <div class="layer-editor-foot">
+                <button id="btn-add-layer" class="mini-btn" type="button">+ Layer</button>
+                <span id="layer-input-dim" class="micro">Input –</span>
+                <span id="layer-param-estimate" class="micro">≈ – Parameter</span>
+              </div>
+              <input id="manual-widths" type="hidden" />
+              <div class="hint-box">Jeder Baustein ist ein Dense-Layer; Zahl = Neuronen. Der Output bleibt 3 (b₀,b₁,b₂).</div>
+            </div>
+            <label class="field"><span>Aktivierung</span>
+              <select id="activation">
+                <option value="relu">ReLU</option>
+                <option value="leaky_relu">Leaky ReLU</option>
+                <option value="tanh">Tanh</option>
+                <option value="gelu">GELU</option>
+                <option value="silu">SiLU / Swish</option>
+                <option value="sigmoid">Sigmoid</option>
+                <option value="sin">Sin</option>
+              </select>
+            </label>
+            <div class="arch-strip" id="arch-strip"><span class="empty-small">Architektur wird beim Start gezogen</span></div>
+            <div class="micro">Input <b id="in-dim">384</b> → Output <b>3</b> · <span id="param-count">–</span> Parameter</div>
+          </div>
+        </details>
+
+
+        </div>
+      </section>
     </div>
   </section>
 
@@ -363,6 +398,7 @@
       </div>
       <section class="panel confusion-panel">
         <div class="panel-head"><div><div class="eyebrow">KONFUSION · DATENSATZ</div><h2>Richtig / falsch pro Betti-Dimension</h2></div><div class="chip-soft" id="confusion-exact">–</div></div>
+        <div class="confusion-explain">Drei Matrizen für b₀/b₁/b₂. Zeilen = wahrer Wert, Spalten = vorhergesagter Wert. Die Zahlen sind Betti-Zahlen (Anzahl Komponenten/Löcher/Hohlräume), nicht Koordinaten oder Raumdimensionen.</div>
         <div id="confusion-grid" class="confusion-grid"></div>
       </section>
       <div class="lab-grid">
@@ -443,7 +479,7 @@
           <label class="field"><span>Preset (optional)</span><select id="test-preset"><option value="">eigene Komposition</option></select></label>
           <label class="field"><span>Test-Komposition</span><textarea id="test-composition" rows="3">1 torus</textarea></label>
           <div class="field-row three">
-            <label class="field"><span>Beispiele</span><input id="test-count" type="number" min="1" max="128" step="1" value="24" /></label>
+            <label class="field"><span>Beispiele</span><input id="test-count" type="number" min="1" max="128" step="1" value="100" /></label>
             <label class="field"><span>Punkte (fix)</span><input id="test-npoints" type="number" min="32" max="4096" step="32" value="128" disabled title="Wird durch das trainierte Netz fixiert" /></label>
             <label class="field"><span>Seed</span><input id="test-seed" type="number" min="0" step="1" /></label>
           </div>

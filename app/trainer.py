@@ -116,23 +116,11 @@ class TrainingSession:
                     self._wake.set()
                     return self._payload("delta")
             cfg = self.config
-            size = int(cfg.data.dataset_size)
-            if (
-                not self._dataset_samples
-                or self._dataset_rev != self._data_rev
-                or len(self._dataset_samples) != size
-            ):
-                self._startup("dataset", f"Generiere {size} Beispiele für den Datensatz …")
-                try:
-                    self._ensure_dataset_locked(cfg)
-                except Exception as exc:  # pragma: no cover - defensive
-                    self.error = f"Datensatz konnte nicht erzeugt werden: {exc}"
-                    self.running = False
-                    self._finish_startup()
-                    return self._payload("delta")
-            else:
-                self._refresh_dataset_predictions_locked()
-
+            self._startup("dataset", "Initialisiere Replay-Buffer …")
+            if rebuilt or self._sample is None:
+                self._sample = generate_sample(cfg.data, self._rng, augment=True)
+                self._sample_pred = None
+                self._sample_id += 1
             self._startup(
                 "val",
                 f"Erzeuge Validierungsset ({cfg.train.val_size} Beispiele) …",
@@ -143,16 +131,6 @@ class TrainingSession:
                 pass
 
             self._startup("train", "Training startet …")
-            if self._dataset_samples:
-                self._sample = self._dataset_samples[0]
-                if (
-                    self._dataset_pred is not None
-                    and len(self._dataset_pred) > 0
-                ):
-                    self._sample_pred = self._dataset_pred[0].copy()
-                else:
-                    self._sample_pred = None
-                self._sample_id += 1
             self._perm = None
             self._cursor = 0
             self._epoch = 0
@@ -210,29 +188,13 @@ class TrainingSession:
             except Exception as exc:  # pragma: no cover - defensive
                 self.error = f"Modell konnte nicht gebaut werden: {exc}"
                 self.model = None
-            if self.model is not None:
-                size = int(self.config.data.dataset_size)
-                self._startup("dataset", f"Generiere {size} Beispiele für den Datensatz …")
-                try:
-                    self._ensure_dataset_locked(self.config)
-                except Exception as exc:  # pragma: no cover - defensive
-                    self.error = f"Datensatz konnte nicht erzeugt werden: {exc}"
-            if self._dataset_samples:
-                self._sample = self._dataset_samples[0]
-                if (
-                    self._dataset_pred is not None
-                    and len(self._dataset_pred) > 0
-                ):
-                    self._sample_pred = self._dataset_pred[0].copy()
-                else:
-                    self._sample_pred = None
-            else:
-                self._sample = generate_sample(
-                    self.config.data,
-                    np.random.default_rng(self.config.data.seed + 101),
-                    augment=True,
-                )
-                self._sample_pred = None
+            self._startup("dataset", "Initialisiere Replay-Buffer …")
+            self._sample = generate_sample(
+                self.config.data,
+                np.random.default_rng(self.config.data.seed + 101),
+                augment=True,
+            )
+            self._sample_pred = None
             self._sample_id += 1
             self._reset_flag = True
             self._finish_startup()
@@ -266,16 +228,29 @@ class TrainingSession:
         with self._lock:
             old = self.config
             arch_changed = old.data.n_points != cfg.data.n_points or old.net != cfg.net
-            data_changed = old.data != cfg.data
+            buffer_keys = {"dataset_size", "new_ratio"}
+            distribution_changed = (
+                old.data.model_dump(exclude=buffer_keys)
+                != cfg.data.model_dump(exclude=buffer_keys)
+            )
+            buffer_config_changed = (
+                old.data.dataset_size != cfg.data.dataset_size
+                or old.data.new_ratio != cfg.data.new_ratio
+            )
             val_config_changed = (
                 old.train.val_size != cfg.train.val_size
                 or old.train.val_augment != cfg.train.val_augment
             )
             self.config = cfg
             self._config_rev += 1
-            if data_changed or arch_changed:
+            if distribution_changed or arch_changed:
                 self._clear_dataset_locked()
-            if data_changed or val_config_changed:
+            elif buffer_config_changed and self._dataset_samples:
+                if len(self._dataset_samples) > int(cfg.data.dataset_size):
+                    del self._dataset_samples[: len(self._dataset_samples) - int(cfg.data.dataset_size)]
+                self._buffer_arrays_locked()
+                self._refresh_dataset_predictions_locked()
+            if distribution_changed or val_config_changed:
                 self._data_rev += 1
                 self._val_dirty = True
                 if old.data.seed != cfg.data.seed:
@@ -420,7 +395,7 @@ class TrainingSession:
             self._dataset_pred = None
             self._confusion = None
             return
-        display = min(len(self._dataset_samples), 64)
+        display = min(len(self._dataset_samples), 128)
         if display <= 0:
             self._dataset_pred = None
             self._confusion = None
@@ -431,45 +406,72 @@ class TrainingSession:
             self._dataset_pred = None
         self._compute_confusion_locked()
 
-    def _ensure_dataset_locked(self, cfg: AppConfig) -> None:
-        size = int(cfg.data.dataset_size)
-        if (
-            self._dataset_samples
-            and self._dataset_rev == self._data_rev
-            and len(self._dataset_samples) == size
-        ):
+    def _buffer_arrays_locked(self) -> None:
+        if not self._dataset_samples:
+            self._dataset_x = None
+            self._dataset_y = None
             return
+        self._dataset_x = np.stack(
+            [sample["points"].reshape(-1) for sample in self._dataset_samples]
+        ).astype(np.float32)
+        self._dataset_y = np.stack(
+            [sample["betti"] for sample in self._dataset_samples]
+        ).astype(np.float32)
+
+    def _seed_buffer_locked(self, cfg: AppConfig, count: int) -> None:
+        size = max(1, min(int(count), int(cfg.data.dataset_size)))
         rng = np.random.default_rng((cfg.data.seed + 24680) & 0x7FFFFFFF)
-        samples: list[dict[str, Any]] = []
-        x = np.empty((size, cfg.input_dim), dtype=np.float32)
-        y = np.empty((size, cfg.output_dim), dtype=np.float32)
-        for idx in range(size):
-            sample = generate_sample(cfg.data, rng, augment=True)
-            samples.append(sample)
-            x[idx] = sample["points"].reshape(-1)
-            y[idx] = sample["betti"]
+        samples = [
+            generate_sample(cfg.data, rng, augment=True) for _ in range(size)
+        ]
         self._dataset_samples = samples
-        self._dataset_x = x
-        self._dataset_y = y
-        self._dataset_rev = self._data_rev
         self._dataset_active = []
-        self._perm = None
-        self._cursor = 0
-        self._epoch = 0
+        self._dataset_rev = self._data_rev
+        self._buffer_arrays_locked()
         self._refresh_dataset_predictions_locked()
 
-    def _next_batch_indices_locked(self, batch_size: int) -> list[int]:
+    def _build_replay_batch_locked(
+        self, cfg: AppConfig
+    ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]], list[int]]:
+        """Mix fresh samples with random replay samples from the buffer."""
+        batch_size = max(1, int(cfg.train.batch_size))
+        buffer_max = max(1, int(cfg.data.dataset_size))
+        new_ratio = float(np.clip(cfg.data.new_ratio, 0.0, 1.0))
         total = len(self._dataset_samples)
-        if total <= 0:
-            return []
-        size = max(1, min(int(batch_size), total))
-        if self._perm is None or self._cursor >= total:
-            self._perm = self._rng.permutation(total)
-            self._cursor = 0
-            self._epoch += 1
-        indices = self._perm[self._cursor : self._cursor + size].astype(int).tolist()
-        self._cursor += len(indices)
-        return indices
+        new_target = int(round(batch_size * new_ratio))
+        if total == 0:
+            new_target = batch_size
+        new_target = int(np.clip(new_target, 0, batch_size))
+        old_target = min(batch_size - new_target, total)
+        new_target = batch_size - old_target
+        if old_target > 0 and total > 0:
+            old_indices = self._rng.choice(total, size=old_target, replace=False).astype(int).tolist()
+        else:
+            old_indices = []
+        old_samples = [self._dataset_samples[idx] for idx in old_indices]
+        new_samples = [
+            generate_sample(cfg.data, self._rng, augment=True)
+            for _ in range(new_target)
+        ]
+        self._dataset_samples.extend(new_samples)
+        if len(self._dataset_samples) > buffer_max:
+            del self._dataset_samples[: len(self._dataset_samples) - buffer_max]
+        self._buffer_arrays_locked()
+        self._dataset_rev = self._data_rev
+        active_ids = {id(sample) for sample in old_samples + new_samples}
+        self._dataset_active = [
+            idx
+            for idx, sample in enumerate(self._dataset_samples)
+            if id(sample) in active_ids
+        ]
+        batch_samples = old_samples + new_samples
+        x = np.stack(
+            [sample["points"].reshape(-1) for sample in batch_samples]
+        ).astype(np.float32)
+        y = np.stack([sample["betti"] for sample in batch_samples]).astype(np.float32)
+        self._dataset_pred = None
+        self._confusion = None
+        return x, y, batch_samples, self._dataset_active
 
     # --------------------------------------------------------------- startup
     def _startup(self, key: str, text: str) -> None:
@@ -547,20 +549,9 @@ class TrainingSession:
                 return
             cfg = self.config
             n_points = cfg.data.n_points
-            batch_size = cfg.train.batch_size
-            size = int(cfg.data.dataset_size)
-            if (
-                not self._dataset_samples
-                or self._dataset_rev != self._data_rev
-                or len(self._dataset_samples) != size
-            ):
-                self._ensure_dataset_locked(cfg)
-            indices = self._next_batch_indices_locked(batch_size)
-            if not indices:
+            x, y, samples, indices = self._build_replay_batch_locked(cfg)
+            if not samples:
                 return
-            x = self._dataset_x[indices].copy()
-            y = self._dataset_y[indices].copy()
-            samples = [self._dataset_samples[idx] for idx in indices]
             self._dataset_active = indices
         val_x, val_y = self._ensure_val(cfg)
 
@@ -665,8 +656,8 @@ class TrainingSession:
     def _public_dataset(self) -> list[dict[str, Any]]:
         if not self._dataset_samples:
             return []
-        items = self._dataset_samples[:64]
-        per_points = max(40, min(128, 16000 // max(1, len(items))))
+        items = self._dataset_samples[:128]
+        per_points = max(40, min(128, 24000 // max(1, len(items))))
         active = set(self._dataset_active)
         out: list[dict[str, Any]] = []
         for idx, sample in enumerate(items):
@@ -696,9 +687,9 @@ class TrainingSession:
             if self.model is None:
                 raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
             if not self._dataset_samples:
-                self._ensure_dataset_locked(self.config)
-            if not self._dataset_samples:
-                raise ValueError("Kein Datensatz vorhanden.")
+                raise ValueError(
+                    "Noch keine Beispiele im Replay-Buffer – bitte Training starten."
+                )
             arch = dict(self.arch or {})
             activation = self.config.net.activation
             arrays = self.model.export_arrays()
@@ -790,9 +781,9 @@ class TrainingSession:
             if self.model is None:
                 raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
             if not self._dataset_samples:
-                self._ensure_dataset_locked(self.config)
-            if not self._dataset_samples:
-                raise ValueError("Kein Datensatz vorhanden.")
+                raise ValueError(
+                    "Noch keine Beispiele im Replay-Buffer – bitte Training starten."
+                )
             arch = dict(self.arch or {})
             activation = self.config.net.activation
             arrays = self.model.export_arrays()
@@ -937,7 +928,7 @@ class TrainingSession:
             if self.model is None:
                 raise ValueError("Kein Modell geladen.")
             pred = self.model.predict(x)
-        shown = min(count, 64)
+        shown = min(count, 128)
         examples = []
         for idx in range(shown):
             public = self._public_sample(
@@ -1183,7 +1174,7 @@ class TrainingSession:
                 except Exception:
                     restored = False
             if not restored:
-                self._ensure_dataset_locked(cfg)
+                self._seed_buffer_locked(cfg, min(32, int(cfg.data.dataset_size)))
             if self._dataset_samples:
                 self._sample = self._dataset_samples[0]
                 if (
@@ -1249,6 +1240,7 @@ class TrainingSession:
                 "dataset_truncated": len(self._dataset_samples) > 64,
                 "dataset_active": [int(v) for v in self._dataset_active],
                 "dataset_size": int(self.config.data.dataset_size),
+                "new_ratio": float(self.config.data.new_ratio),
                 "epoch": int(self._epoch),
                 "confusion": self._confusion,
                 "history": entries,

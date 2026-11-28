@@ -14,7 +14,8 @@ const ACT_LABELS = {
 };
 
 const presetRow = (type, cmin, cmax, mode = "surface", n = 2) => ({
-  type, count_min: cmin, count_max: cmax, size_min: 0.55, size_max: 1.15, mode, n,
+  type, count_min: cmin, count_max: cmax, size_min: 0.55, size_max: 1.15, mode,
+  n, n_min: n, n_max: n,
 });
 
 const PRESETS = [
@@ -199,7 +200,7 @@ const state = {
   startupVisible: false,
   startupBegan: 0,
   startupToken: 0,
-  activeTab: "train",
+  activeTab: "data",
   analysis: {
     data: null, catalog: null, loading: false, last: 0, axes: "12",
     epsilon: null, sample: 0, source: "examples", layer: null,
@@ -261,27 +262,27 @@ function shapeOptions() {
   const specs = state.shapes?.specs || {};
   const options = [];
   for (const key of order) {
-    if (key === "ntorus") {
-      options.push({ value: "ntorus:1", label: "n-Torus T¹" });
-      options.push({ value: "ntorus:2", label: "n-Torus T²" });
-    } else {
-      options.push({ value: key, label: specs[key]?.label || key });
-    }
+    options.push({ value: key, label: specs[key]?.label || key });
   }
   return options;
 }
 
 function makeCompRow(row, index) {
   const el = document.createElement("div");
-  el.className = "comp-row";
+  el.className = `comp-row${row.type === "ntorus" ? " is-ntorus" : ""}`;
   el.dataset.index = String(index);
-  const typeValue = row.type === "ntorus" ? `ntorus:${row.n || 2}` : row.type;
+  const typeValue = row.type;
+  const nMin = row.n_min ?? row.n ?? 2;
+  const nMax = row.n_max ?? row.n ?? 2;
   const options = shapeOptions();
   el.innerHTML = `
     <div class="comp-top">
       <select class="comp-type" title="Formtyp">
         ${options.map((o) => `<option value="${esc(o.value)}" ${o.value === typeValue ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
       </select>
+      <div class="comp-npair" title="n-Bereich für n-Torus">
+        <span>n</span><input class="comp-nmin" type="number" min="1" max="2" step="1" value="${nMin}"><i>–</i><input class="comp-nmax" type="number" min="1" max="2" step="1" value="${nMax}">
+      </div>
       <button class="row-del" type="button" title="Form entfernen" aria-label="Form entfernen">×</button>
     </div>
     <div class="comp-fields">
@@ -316,13 +317,14 @@ function renderComposition() {
 
 function readComposition() {
   return $$("#composition-list .comp-row").map((row, idx) => {
-    const raw = $(".comp-type", row).value;
-    const isN = raw.startsWith("ntorus:");
-    const type = isN ? "ntorus" : raw;
-    const n = isN ? toInt(raw.split(":")[1], 2) : 2;
+    const type = $(".comp-type", row).value;
+    const nMin = clamp(toInt($(".comp-nmin", row)?.value, 2), 1, 2);
+    const nMax = clamp(toInt($(".comp-nmax", row)?.value, 2), 1, 2);
     return {
       type,
-      n,
+      n: Math.max(nMin, nMax),
+      n_min: nMin,
+      n_max: nMax,
       count_min: clamp(toInt($(".comp-cmin", row).value, 1), 0, 64),
       count_max: clamp(toInt($(".comp-cmax", row).value, 1), 0, 64),
       size_min: clamp(toFloat($(".comp-smin", row).value, 0.7), 0.05, 100),
@@ -360,7 +362,8 @@ function updateCompSummary() {
     minTotal += row.count_min;
     maxTotal += row.count_max;
     if (row.count_min !== row.count_max) fixed = false;
-    const b = bettiFor(row.type, row.mode, row.n);
+    if (row.type === "ntorus" && row.n_min !== row.n_max) fixed = false;
+    const b = bettiFor(row.type, row.mode, row.n_max ?? row.n);
     for (let i = 0; i < 3; i++) total[i] += b[i] * row.count_max;
   }
   if (fixed) {
@@ -395,6 +398,7 @@ function hydrateForm() {
   setSlider("#deform", "#deform-val", cfg.data.deform, true);
   setSlider("#stretch", "#stretch-val", cfg.data.stretch ?? 0, true);
   setSlider("#noise", "#noise-val", cfg.data.noise, true);
+  setSlider("#new-ratio", "#new-ratio-val", cfg.data.new_ratio ?? 0.2, true);
 
   $("#optimizer").value = cfg.train.optimizer;
   $("#loss").value = cfg.train.loss;
@@ -440,7 +444,8 @@ function collectConfig() {
       composition: composition.length ? composition : [{ type: "torus", count_min: 1, count_max: 1, size_min: 0.7, size_max: 1.0, mode: "surface", n: 2 }],
       auto_mix: $("#auto-mix").checked,
       n_points: clamp(toInt($("#n-points").value, 128), 32, 4096),
-      dataset_size: clamp(toInt($("#dataset-size").value, 50), 1, 512),
+      dataset_size: clamp(toInt($("#dataset-size").value, 100), 1, 512),
+      new_ratio: clamp(toFloat($("#new-ratio").value, 0.2), 0, 1),
       noise: clamp(toFloat($("#noise").value, 0), 0, 0.3),
       deform: clamp(toFloat($("#deform").value, 0), 0, 1),
       stretch: clamp(toFloat($("#stretch").value, 0), 0, 1),
@@ -621,7 +626,7 @@ async function loadModelFile(file) {
 }
 
 /* --------------------------------------------------------------- tabs/lab */
-const TAB_NAMES = ["train", "data", "analysis", "test", "models"];
+const TAB_NAMES = ["data", "model", "train", "test", "analysis", "models"];
 
 function activateTab(name) {
   if (!TAB_NAMES.includes(name)) return;
@@ -1389,7 +1394,9 @@ async function generateTest() {
     const result = await res.json();
     state.test.data = result;
     $("#test-result-panel").style.display = "block";
-    $("#test-metrics").textContent = `Exact ${(100 * result.metrics.exact).toFixed(1)}% · MAE ${result.metrics.mae.map((v) => v.toFixed(2)).join(" / ")} · ${result.shown}/${result.count}`;
+    const correct = result.confusion?.exact_correct ?? 0;
+    const total = result.confusion?.exact_total ?? result.count;
+    $("#test-metrics").textContent = `${correct} von ${total} richtig · ${(100 * correct / Math.max(1, total)).toFixed(1)}% · MAE ${result.metrics.mae.map((v) => v.toFixed(2)).join(" / ")} · N=${result.n_points}`;
     renderConfusion($("#test-confusion"), result.confusion);
     renderTestExamples(result.examples);
     status.textContent = `${result.count} Beispiele · N=${result.n_points} · Seed ${result.seed}`;
@@ -1483,11 +1490,11 @@ function renderTrainingDiagnosis(confusion) {
   const confusionLine = top.count > 0
     ? `Häufigste Verwechslung: <b>${labels[top.dim]} ${top.t} → ${top.p}</b> (${top.count}×).`
     : "Keine Verwechslungen.";
-  text.innerHTML = `<b>Exact:</b> ${confusion.exact_correct} von ${confusion.exact_total} richtig (${pct}%).<br>${dimLine}.<br>${worst}<br>${confusionLine}`;
+  text.innerHTML = `<b>Exact:</b> ${confusion.exact_correct} von ${confusion.exact_total} richtig (${pct}%).<br>${dimLine}.<br>${worst}<br>${confusionLine}<br><span style="color:var(--dim)">Achsen der Matrix: Zeilen = wahrer Betti-Wert, Spalten = vorhergesagt. Werte > 3 sind Betti-Zahlen (z. B. b₁ = 7), keine Raumdimensionen.</span>`;
   if (confusion.overall) {
     container.innerHTML = matrixBlockHTML(
       confusion.overall.labels, confusion.overall.matrix,
-      "Über alle Dimensionen", confusion.overall.correct, confusion.overall.total,
+      "Alle Betti-Werte gepoolt", confusion.overall.correct, confusion.overall.total,
     );
   } else {
     container.innerHTML = "";
@@ -1705,7 +1712,11 @@ function bindControls() {
   });
 
   $("#composition-list").addEventListener("change", (ev) => {
-    if (ev.target.closest(".comp-row")) {
+    const row = ev.target.closest(".comp-row");
+    if (row) {
+      if (ev.target.matches(".comp-type")) {
+        row.classList.toggle("is-ntorus", ev.target.value === "ntorus");
+      }
       updateCompSummary();
       pushConfigSoon();
     }
@@ -1762,6 +1773,7 @@ function bindControls() {
   bindSlider("#deform", "#deform-val", true);
   bindSlider("#stretch", "#stretch-val", true);
   bindSlider("#noise", "#noise-val", true);
+  bindSlider("#new-ratio", "#new-ratio-val", true);
 
   $("#val-augment").addEventListener("change", () => pushConfig());
 
@@ -2303,17 +2315,17 @@ function renderDataset(batch, snapshot) {
   if (!grid) return;
   const total = snapshot?.dataset_total ?? batch.length;
   const truncated = !!snapshot?.dataset_truncated;
-  const datasetSize = snapshot?.dataset_size ?? state.config?.data?.dataset_size ?? "–";
+  const bufferMax = snapshot?.dataset_size ?? state.config?.data?.dataset_size ?? "–";
+  const newRatio = snapshot?.new_ratio ?? state.config?.data?.new_ratio ?? 0.2;
   const batchSize = state.config?.train?.batch_size ?? "–";
   const activeCount = Array.isArray(snapshot?.dataset_active) ? snapshot.dataset_active.length : 0;
-  const epoch = snapshot?.epoch ?? 0;
   const shown = batch.length;
-  let info = `Datensatz ${datasetSize} · Batch ${activeCount}/${batchSize} · Epoche ${epoch}`;
-  if (truncated) info += ` · ${shown} von ${total} gezeigt`;
+  let info = `Buffer ${total}/${bufferMax} · Batch ${activeCount}/${batchSize} · ${Math.round(newRatio * 100)}% neu`;
+  if (truncated) info += ` · ${shown} gezeigt`;
   $("#batch-info").textContent = info;
   $("#batch-hint").textContent = truncated
-    ? `Aus Performance-Gründen werden die ersten ${shown} von ${total} Beispielen gezeigt. Die aktive Batch ist markiert.`
-    : "Alle Beispiele des Datensatzes. Die aktive Trainings-Batch ist grün markiert; Klick auf eine Karte pinnt den Fokus im Hauptviewer.";
+    ? `Der Replay-Buffer enthält ${total} Beispiele; aus Performance-Gründen werden ${shown} gezeigt. Die aktive Batch ist markiert.`
+    : "Replay-Buffer: neue Beispiele werden gespeichert und random wieder eingemischt. Die aktive Trainings-Batch ist grün markiert; Klick pinnt den Fokus.";
   $("#btn-batch-live").classList.toggle("active", state.focusSlot == null);
   if (!batch.length) {
     grid.innerHTML = `<div class="empty-small">Noch kein Datensatz – Training starten.</div>`;
