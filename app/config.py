@@ -53,8 +53,9 @@ class DataConfig(BaseModel):
     composition: list[ShapeRow] = Field(default_factory=_default_composition, max_length=16)
     auto_mix: bool = False
     n_points: int = Field(128, ge=32, le=4096)
-    dataset_size: int = Field(100, ge=1, le=512)
+    dataset_size: int = Field(200, ge=1, le=512)
     new_ratio: float = Field(0.2, ge=0.0, le=1.0)
+    refresh_rate: float = Field(0.01, ge=0.0, le=0.5)
     noise: float = Field(0.0, ge=0.0, le=0.3)
     deform: float = Field(0.0, ge=0.0, le=1.0)
     stretch: float = Field(0.0, ge=0.0, le=1.0)
@@ -84,12 +85,13 @@ class NetConfig(BaseModel):
 
     encoder: Literal["deepsets", "flatten"] = "deepsets"
     encoder_width: int = Field(64, ge=8, le=512)
-    arch_mode: Literal["range", "manual"] = "range"
+    arch_mode: Literal["range", "manual"] = "manual"
     layers_min: int = Field(2, ge=0, le=6)
     layers_max: int = Field(3, ge=0, le=6)
     width_min: int = Field(64, ge=8, le=2048)
     width_max: int = Field(256, ge=8, le=2048)
     manual_widths: list[int] = Field(default_factory=lambda: [256, 128, 64], max_length=8)
+    layer_activations: list[Activation] = Field(default_factory=list, max_length=8)
     activation: Activation = "relu"
 
     @model_validator(mode="after")

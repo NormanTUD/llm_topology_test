@@ -53,10 +53,12 @@ python3 run.py --check
   `1–3× S¹`, `2× S²`, `5× Zylinder`. Pro Zeile lassen sich Anzahl, Größe und
   Oberfläche/Volumen einstellen.
 - **Replay-Buffer statt starrem Datensatz**: Jeder Batch erzeugt neue Proben
-  und mischt sie mit gespeicherten. Default: **max. 100 gespeichert**, **20 %
-  neu / 80 % Replay**. Buffer-Max und Neu-Anteil sind live einstellbar; die
-  Galerie zeigt den rollierenden Buffer (neue und aktive Beispiele markiert).
-  Die ersten Schritte füllen den Buffer, danach bleibt das 80/20-Verhältnis.
+  und mischt sie mit gespeicherten. Default: **max. 200 gespeichert**, **20 %
+  neu / 80 % Replay**. Zusätzlich ersetzt ein **1-%-Refresh** pro neuem Batch
+  einen kleinen zufälligen Teil der alten Beispiele durch frische Proben.
+  Buffer-Max, Neu-Anteil und Refresh sind live einstellbar; auf der Startseite
+  gibt es direkte Felder dafür. Die Galerie zeigt den rollierenden Buffer
+  (neue und aktive Beispiele markiert).
 - **Auto-Mix**: Bei aktivierter Option wird pro Probe zufällig aus den
   gelisteten Kompositionszeilen gezogen; Anzahlen und Größen variieren innerhalb
   der eingestellten Ranges. Mehr Zeilen ⇒ mehr Vielfalt.
@@ -113,11 +115,17 @@ python3 run.py --check
 - **Seite statt Mini-Scrollboxen**: Der gesamte Inhalt scrollt natürlich; die
   Datensatz-Galerie, Analyse und Formeln haben keine eigenen vertikalen
   Scroll-Container mehr.
-- **Analyse-Tab**: Konfusionsmatrizen für b₀/b₁/b₂, PCA der Aktivierungen
-  zwischen den Layern, TDA (Vietoris–Rips) der hochdimensionalen
-  Repräsentation, Persistenz-Barcodes, Input-Saliency ∂ŷ/∂x (Rückprojektion),
-  Formeln, Gewichts-Statistiken und JSON-Export. Wird nur berechnet, solange
-  der Tab sichtbar ist.
+- **Analyse-Tab als Cockpit**: Einstieg mit einer Leseansicht (Phase, beste
+  Schicht, b₁-Signal, Fehlerbild) und vier Pfaden *Verstehen*, *Forschen*,
+  *Debuggen*, *Topologie*. Eine Layer-Landschaft zeigt lineare Probes, kNN und
+  Fehler über **alle Layer**; Klick springt direkt in die Sonde. Dazu kommen
+  Konfusionsmatrizen, ein interaktiver Fehler-Explorer (Zellenklick filtert
+  Beispiele), PCA 2D/3D mit Hover-Inspektor, Saliency, TDA als Barcode **oder**
+  Persistenz-Diagramm, Formeln, Gewichts-Statistiken, PNG-/JSON-Export und
+  Farbmodi (Struktur, Betti, Fehler, Saliency, Komplexität, Layer-Tiefe).
+  Probes laufen live im Schnellmodus und pausiert im Tiefenmodus; Ergebnisse
+  werden pro Step gecacht. Tastatur: ←/→ Beispiel, Shift+←/→ Layer, `B` beste
+  Schicht, `R` neu messen, `C` Farbe, `T` Barcode/Diagramm.
 - **Unseen-Test-Tab**: Neue Kompositionen per Syntax (z. B.
   `1-5 torus, 1 ntorus, 2-3 trefoil`), neuer Seed, default **100 nie gesehene
   Beispiele**, analytische Betti-Zahlen, Vorhersagen, „x von y richtig“,
@@ -129,11 +137,11 @@ python3 run.py --check
   denses Netz pro Punkt, mean+max-Pooling, danach ein konfigurierbarer Dense-
   Head) – permutationsinvariant und deutlich robuster als flaches Ausrollen.
   Alternativ `Flach (MLP)` über alle `N*3` Koordinaten. Im `Data`-Tab gibt es
-  dafür einen **Layer-Editor**: pro Hidden-Layer ein Karte mit Neuronen-Slider
-  und -Zahl, Layer hinzufügen/entfernen, Architektur-Presets (Schlank, Mittel,
-  Pyramide, Sandwich, Tief) und live geschätzte Parameterzahl. Alternativ
-  `Range (auto)` mit Layer-/Breiten-Range oben in der Hyperparameter-Leiste.
-  Aktivierungen `relu`, `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
+  dafür einen **Layer-Editor**: pro Hidden-Layer eine Karte mit Neuronen-Slider
+  und -Zahl, eigener Aktivierung, `+` zum Kopieren und `−` zum Entfernen
+  (der letzte Layer bleibt), Architektur-Presets und live geschätzte
+  Parameterzahl. Keine Layer-/Breiten-Min-Max-Ranges mehr. Aktivierungen
+  `relu`, `leaky_relu`, `tanh`, `gelu`, `silu`, `sigmoid`, `sin`.
 - **Live-Training**: Loss, Validierungs-Loss, MAE, Exact-Match, Steps/s,
   Parameterzahl, Architektur, drehbare 3D-Punktwolke und Datensatz-Galerie.
 - **TDA**: benötigt `ripser`; auf glibc wird es beim ersten Start automatisch
@@ -141,19 +149,18 @@ python3 run.py --check
   der Rest der Analyse funktioniert.
 - **Mechanik-Labor**: Lineare Ridge-Probes, kNN-Probes, lineare CKA zwischen
   Layern, effektive Dimension/Participation Ratio und Unit-Korrelationen
-  (Neuron Atlas). Eine **Layer-Reise** zeigt PCA-2D-Small-Multiples aller
-  Layer (klickbar); die Layer-Sonde bietet zusätzlich **drehbares PCA-3D**
-  (Spin-Toggle) und die Saliency ist ebenfalls 3D dreh-/zoombar. Eine
-  Live-Timeline zeigt Probe-MAE über Training und markiert Sprünge, wenn z. B.
-  b₁ plötzlich linear lesbar wird oder die beste Schicht wechselt. Die
-  Methoden-Chips erklären die aktuelle Messung am Beispiel. Die Origami-
-  Perspektive (Keup & Helias 2022) erklärt die progressiven Faltungen der
-  Datenmanigfaltigkeit in freie Dimensionen.
-  Grundlagen: Alain & Bengio 2017 (Probes), Kornblith et al. 2019 (CKA),
-  Naitzat et al. 2020 und Rieck et al. 2019 (TDA), Zaheer et al. 2017
-  (DeepSets). Für frühe Sprünge Steps/s drosseln. Automatische Probe-Sweeps
-  laufen nur während des Trainings; bei Pause/Idle bleibt nur der manuelle
-  Button.
+  (Neuron Atlas). Probes laufen über **alle** Input-/Encoder-/Pool-/Head-Layer,
+  inklusive pre/post. Die **Layer-Landschaft** visualisiert b₀/b₁/b₂ und den
+  Mittelwert als Kurven; die **Layer-Reise** zeigt PCA-2D-Small-Multiples aller
+  Layer (klickbar). Die Layer-Sonde bietet **drehbares PCA-3D** und die
+  Saliency ist ebenfalls 3D dreh-/zoombar. Eine Live-Timeline zeigt Probe-MAE
+  über Training, Phasenbänder und Meilensteine (50/80/95 % Buffer-Exact).
+  Die Origami-Perspektive (Keup & Helias 2022) erklärt die progressiven
+  Faltungen in freie Dimensionen. **Schnell** nutzt 80 Beispiele/3-fold für
+  Live-Updates, **Tief** 200/5-fold für pausierte Analysen; Ergebnisse werden
+  pro Step gecacht. Grundlagen: Alain & Bengio 2017 (Probes), Kornblith et al.
+  2019 (CKA), Naitzat et al. 2020 und Rieck et al. 2019 (TDA), Zaheer et al.
+  2017 (DeepSets).
 - **Sofortiges Pausieren**: Der Pause-Klick setzt die UI sofort auf pausiert;
   der Server stoppt nach dem aktuellen Schritt am nächsten sicheren Punkt.
 - **Backends**: PyTorch CPU, falls verfügbar; sonst ein portables

@@ -124,6 +124,9 @@ class ActivationModel:
         self.encoder_width = int(arch.get("encoder_width", 0))
         self.n_points = int(arch["n_points"])
         self.activation = activation
+        self.encoder_activation = str(arch.get("encoder_activation", activation))
+        raw_acts = [str(a) for a in arch.get("activations", [])]
+        self.head_activations = raw_acts or [activation]
         self.arrays = [np.asarray(a, dtype=np.float32) for a in arrays]
         if self.mode == "deepsets":
             self.w1, self.b1 = self.arrays[0], self.arrays[1]
@@ -143,7 +146,9 @@ class ActivationModel:
                 {"id": "enc2_pre", "label": "Encoder 2 · pre", "source": "points", "shape": [self.n_points, self.encoder_width], "kind": "pre", "weight": "enc2"},
                 {"id": "enc2", "label": "Encoder 2 · post", "source": "points", "shape": [self.n_points, self.encoder_width], "kind": "post", "activation": self.activation, "weight": "enc2"},
                 {"id": "input_flat", "label": "Input · flach", "source": "examples", "shape": [self.n_points * 3], "kind": "input"},
+                {"id": "enc1_pre_mean", "label": "Encoder 1 · pre-mean", "source": "examples", "shape": [self.encoder_width], "kind": "pre", "weight": "enc1"},
                 {"id": "enc1_mean", "label": "Encoder 1 · mean", "source": "examples", "shape": [self.encoder_width], "kind": "post", "activation": self.activation, "weight": "enc1"},
+                {"id": "enc2_pre_mean", "label": "Encoder 2 · pre-mean", "source": "examples", "shape": [self.encoder_width], "kind": "pre", "weight": "enc2"},
                 {"id": "enc2_mean", "label": "Encoder 2 · mean", "source": "examples", "shape": [self.encoder_width], "kind": "post", "activation": self.activation, "weight": "enc2"},
                 {"id": "pool", "label": "Pool · mean+max", "source": "examples", "shape": [2 * self.encoder_width], "kind": "pool"},
             ]
@@ -182,9 +187,9 @@ class ActivationModel:
         else:
             x3 = x
         z1 = x3 @ self.w1 + self.b1
-        h1 = _act(self.activation, z1)
+        h1 = _act(self.encoder_activation, z1)
         z2 = h1 @ self.w2 + self.b2
-        h2 = _act(self.activation, z2)
+        h2 = _act(self.encoder_activation, z2)
         mean = h2.mean(axis=1)
         maxv = h2.max(axis=1)
         pooled = np.concatenate([mean, maxv], axis=1)
@@ -194,7 +199,8 @@ class ActivationModel:
         for idx, (w, b) in enumerate(self.head):
             z = a @ w + b
             pres.append(z)
-            a = z if idx == len(self.head) - 1 else _act(self.activation, z)
+            act = self.head_activations[idx] if idx < len(self.head_activations) else self.activation
+            a = z if idx == len(self.head) - 1 else _act(act, z)
             acts.append(a)
         return {
             "x": x3, "z1": z1, "h1": h1, "z2": z2, "h2": h2,
@@ -208,7 +214,8 @@ class ActivationModel:
         for idx, (w, b) in enumerate(self.head):
             z = a @ w + b
             pres.append(z)
-            a = z if idx == len(self.head) - 1 else _act(self.activation, z)
+            act = self.head_activations[idx] if idx < len(self.head_activations) else self.activation
+            a = z if idx == len(self.head) - 1 else _act(act, z)
             acts.append(a)
         return {"acts": acts, "pres": pres}
 
@@ -230,8 +237,12 @@ class ActivationModel:
                 raise ValueError(f"Layer {layer_id} ist keine Punkt-Repräsentation")
             if layer_id == "input_flat":
                 return xs
+            if layer_id == "enc1_pre_mean":
+                return cache["z1"].mean(axis=1)
             if layer_id == "enc1_mean":
                 return cache["h1"].mean(axis=1)
+            if layer_id == "enc2_pre_mean":
+                return cache["z2"].mean(axis=1)
             if layer_id == "enc2_mean":
                 return cache["h2"].mean(axis=1)
             if layer_id == "pool":
@@ -269,7 +280,10 @@ class ActivationModel:
             for idx in range(len(self.head) - 1, -1, -1):
                 w, _b = self.head[idx]
                 if idx > 0:
-                    dZ = (dZ @ w.T) * _act_grad(self.activation, pres[idx - 1])
+                    dZ = (dZ @ w.T) * _act_grad(
+                        self.head_activations[idx - 1] if idx - 1 < len(self.head_activations) else self.activation,
+                        pres[idx - 1],
+                    )
             d_pool = dZ @ self.head[0][0].T
             enc = self.encoder_width
             batch, n_pts, _ = h2.shape
@@ -278,8 +292,8 @@ class ActivationModel:
             dh2 = np.broadcast_to(d_mean[:, None, :], (batch, n_pts, enc)).copy()
             argmax = h2.argmax(axis=1)
             dh2[np.arange(batch)[:, None], argmax, np.arange(enc)[None, :]] += d_max
-            dZ2 = dh2 * _act_grad(self.activation, z2)
-            dZ1 = (dZ2 @ self.w2.T) * _act_grad(self.activation, z1)
+            dZ2 = dh2 * _act_grad(self.encoder_activation, z2)
+            dZ1 = (dZ2 @ self.w2.T) * _act_grad(self.encoder_activation, z1)
             return (dZ1 @ self.w1.T)[0]
         cache = self._flat_forward(x)
         acts, pres = cache["acts"], cache["pres"]
@@ -289,7 +303,8 @@ class ActivationModel:
         for idx in range(len(self.head) - 1, -1, -1):
             w, _b = self.head[idx]
             if idx > 0:
-                dZ = (dZ @ w.T) * _act_grad(self.activation, pres[idx - 1])
+                act = self.head_activations[idx - 1] if idx - 1 < len(self.head_activations) else self.activation
+                dZ = (dZ @ w.T) * _act_grad(act, pres[idx - 1])
             else:
                 return (dZ @ w.T)[0].reshape(self.n_points, 3)
         return np.zeros((self.n_points, 3), dtype=np.float32)
@@ -444,7 +459,25 @@ def _linear_cka(x: np.ndarray, y: np.ndarray) -> float:
 
 
 def _cka_matrix(matrices: list[np.ndarray]) -> list[list[float]]:
-    return [[_linear_cka(a, b) for b in matrices] for a in matrices]
+    # Linear CKA can be computed on centered sample Gram matrices.  This is
+    # mathematically identical to the feature-space formulation but avoids
+    # 100 high-dimensional x.T @ y products for every layer sweep.
+    grams = []
+    norms = []
+    for matrix in matrices:
+        x = np.asarray(matrix, dtype=np.float64)
+        x = x - x.mean(axis=0, keepdims=True)
+        gram = x @ x.T
+        grams.append(gram)
+        norms.append(float(np.linalg.norm(gram)))
+    out = []
+    for i, gi in enumerate(grams):
+        row = []
+        for j, gj in enumerate(grams):
+            den = norms[i] * norms[j]
+            row.append(0.0 if den <= 1e-12 else float(np.sum(gi * gj) / den))
+        out.append(row)
+    return out
 
 
 def _neuron_atlas(matrix: np.ndarray, targets: np.ndarray) -> dict[str, Any]:

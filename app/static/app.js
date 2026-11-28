@@ -212,6 +212,11 @@ const state = {
     saliencyOrbit: { yaw: 0.7, pitch: -0.35, zoom: 1 },
     epsilon: null, sample: 0, source: "examples", layer: null,
     maxdim: 1, output: 1, auto: true,
+    colorMode: localStorage.getItem("topolab-color-mode") || "structure",
+    tdaView: "barcode", errorMode: "errors", errorFilter: null,
+    requestId: 0, requestKey: null, lastKey: null, controller: null,
+    pcaScreen: [], probeScreen: [], lastMechanismStep: null,
+    pca3dDirty: true, saliencyDirty: true,
   },
   test: { data: null },
   mechanism: null,
@@ -220,6 +225,8 @@ const state = {
   mechanismEvents: [],
   mechanismMethod: "linear",
   mechanismLive: true,
+  mechanismQuality: localStorage.getItem("topolab-mechanism-quality") || "auto",
+  mechanismPendingQuality: null,
   mechanismLast: 0,
   pauseRequested: false,
   freezeView: false,
@@ -228,7 +235,7 @@ const state = {
 /* ------------------------------------------------------------- DOM helpers */
 function activeArchMode() {
   const btn = $("#arch-mode button.active");
-  return btn ? btn.dataset.value : "range";
+  return btn ? btn.dataset.value : "manual";
 }
 
 function setArchMode(mode) {
@@ -277,6 +284,189 @@ function typeLabel(kind) {
   return state.shapes?.specs?.[kind]?.label || kind;
 }
 
+const BETTI_RAMP = ["#155e75", "#22d3ee", "#a78bfa", "#f472b6", "#fbbf24"];
+const B2_RAMP = ["#164e63", "#22d3ee", "#34d399", "#fbbf24", "#fb7185"];
+const ERROR_RAMP = ["#34d399", "#fbbf24", "#fb7185", "#be123c"];
+const SALIENCY_RAMP = ["#312e81", "#22d3ee", "#a3e635", "#fbbf24", "#fb7185"];
+const COMPLEXITY_RAMP = ["#22d3ee", "#60a5fa", "#a78bfa", "#e879f9", "#fb923c"];
+const LAYER_RAMP = ["#22d3ee", "#60a5fa", "#a78bfa", "#e879f9", "#f472b6", "#fb923c"];
+const COLOR_MODE_LABELS = {
+  structure: "Struktur", b1: "Betti b₁", b2: "Betti b₂", error: "Fehler",
+  saliency: "Saliency / Output", complexity: "Komplexität", layer: "Layer-Tiefe",
+};
+
+function hexRgb(hex) {
+  const value = String(hex || "#94a3b8").replace("#", "");
+  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+}
+function rgbHex(rgb) {
+  return "#" + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+}
+function mixHex(a, b, t) {
+  const aa = hexRgb(a), bb = hexRgb(b);
+  return rgbHex(aa.map((v, i) => v + (bb[i] - v) * t));
+}
+function rampColor(stops, t) {
+  const x = clamp(Number(t) || 0, 0, 1) * (stops.length - 1);
+  const idx = Math.min(stops.length - 2, Math.floor(x));
+  return mixHex(stops[idx], stops[idx + 1], x - idx);
+}
+function gradientCss(stops) { return `linear-gradient(90deg, ${stops.join(", ")})`; }
+function structureColor(composition) {
+  const parts = Array.isArray(composition) ? composition : [];
+  if (!parts.length) return "#94a3b8";
+  const rgb = [0, 0, 0];
+  for (const inst of parts) {
+    const c = typeColor(inst.kind);
+    const cc = hexRgb(c);
+    rgb[0] += cc[0]; rgb[1] += cc[1]; rgb[2] += cc[2];
+  }
+  return rgbHex(rgb.map((v) => v / parts.length));
+}
+function exampleComposition(data, idx) {
+  return data?.example_compositions?.[idx] || data?.compositions?.[idx] || null;
+}
+function targetValue(data, idx, dim) {
+  return Number((data?.example_targets || data?.targets)?.[idx]?.[dim] || 0);
+}
+function predValue(data, idx, dim) {
+  return Number((data?.example_preds || data?.predictions)?.[idx]?.[dim] || 0);
+}
+function errorColor(target, pred) {
+  if (!Array.isArray(target) || !Array.isArray(pred)) return "#64748b";
+  const diff = Math.max(...target.map((v, i) => Math.abs(Math.round(v) - Math.round(pred[i] || 0))));
+  if (diff === 0) return ERROR_RAMP[0];
+  if (diff === 1) return ERROR_RAMP[1];
+  if (diff === 2) return ERROR_RAMP[2];
+  return ERROR_RAMP[3];
+}
+function structureKindSet(...sources) {
+  const kinds = new Set();
+  for (const source of sources) {
+    for (const comp of source || []) {
+      for (const inst of comp || []) if (inst?.kind) kinds.add(inst.kind);
+    }
+  }
+  return Array.from(kinds);
+}
+function analysisColor(data, idx, mode) {
+  if (!data) return "#94a3b8";
+  if (mode === "structure") {
+    if (data.source === "points") {
+      const labels = data.input_labels || [];
+      const label = labels[idx] || 0;
+      const kind = data.sample?.composition?.[label]?.kind;
+      return kind ? typeColor(kind) : PALETTE[label % PALETTE.length];
+    }
+    const comp = exampleComposition(data, idx);
+    return comp ? structureColor(comp) : rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
+  }
+  if (mode === "b1") return rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
+  if (mode === "b2") return rampColor(B2_RAMP, targetValue(data, idx, 2) / 5);
+  if (mode === "error") return errorColor((data.example_targets || data.targets)?.[idx], (data.example_preds || data.predictions)?.[idx]);
+  if (mode === "saliency") {
+    if (data.source !== "points" && Array.isArray(data.example_preds)) {
+      const out = data.saliency?.output_index ?? state.analysis.output ?? 1;
+      const vals = data.example_preds.map((row) => Number(row[out]) || 0);
+      return rampColor(SALIENCY_RAMP, (vals[idx] || 0) / Math.max(1, ...vals));
+    }
+    const imp = data.saliency?.importance || [];
+    return rampColor(SALIENCY_RAMP, (imp[idx] || 0) / Math.max(1e-9, ...imp));
+  }
+  if (mode === "complexity") {
+    const comps = data.source === "points" ? [data.sample?.composition || []] : (data.example_compositions || []);
+    const maxCount = Math.max(1, ...comps.map((c) => (c || []).length));
+    const count = ((data.source === "points" ? data.sample?.composition : comps[idx]) || []).length;
+    return rampColor(COMPLEXITY_RAMP, (count - 1) / Math.max(1, maxCount - 1));
+  }
+  if (mode === "layer") {
+    const ids = (data.layer_catalog || []).filter((item) => item.source === data.source).map((item) => item.id);
+    const pos = ids.indexOf(data.layer_id);
+    return rampColor(LAYER_RAMP, ids.length > 1 ? pos / (ids.length - 1) : 0.5);
+  }
+  return structureColor(exampleComposition(data, idx));
+}
+function mechanismColor(data, idx, mode) {
+  if (!data) return "#94a3b8";
+  if (mode === "structure") {
+    const comp = data.compositions?.[idx];
+    return comp ? structureColor(comp) : rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
+  }
+  if (mode === "b1") return rampColor(BETTI_RAMP, targetValue(data, idx, 1) / 5);
+  if (mode === "b2") return rampColor(B2_RAMP, targetValue(data, idx, 2) / 5);
+  if (mode === "error") return errorColor(data.targets?.[idx], data.predictions?.[idx]);
+  if (mode === "saliency") {
+    const out = state.analysis.output ?? 1;
+    const vals = (data.predictions || data.targets || []).map((row) => Number(row?.[out]) || 0);
+    return rampColor(SALIENCY_RAMP, (vals[idx] || 0) / Math.max(1, ...vals));
+  }
+  if (mode === "complexity") {
+    const counts = (data.compositions || []).map((c) => (c || []).length);
+    const maxCount = Math.max(1, ...counts);
+    return rampColor(COMPLEXITY_RAMP, ((counts[idx] || 1) - 1) / Math.max(1, maxCount - 1));
+  }
+  return structureColor(data.compositions?.[idx]);
+}
+function journeyColor(data, entry, idx, mode, entryIndex) {
+  if (mode === "layer") {
+    const ids = (data.journey || []).map((item) => item.id);
+    return rampColor(LAYER_RAMP, ids.length > 1 ? entryIndex / (ids.length - 1) : 0.5);
+  }
+  return mechanismColor(data, idx, mode);
+}
+function renderAnalysisColorLegend(data, scope = "analysis") {
+  const el = $("#analysis-color-legend");
+  if (!el) return;
+  const mode = state.analysis.colorMode;
+  const title = `<span class="color-legend-title">FARBCODE · ${esc(COLOR_MODE_LABELS[mode] || mode)}</span>`;
+  if (mode === "structure") {
+    const comps = scope === "mechanism"
+      ? (data?.compositions || [])
+      : (data?.source === "points" ? [data?.sample?.composition || []] : (data?.example_compositions || []));
+    let kinds = structureKindSet(comps);
+    if (!kinds.length) kinds = [...new Set((state.config?.data?.composition || []).map((row) => row.type))];
+    if (!kinds.length) { el.innerHTML = title + `<span class="micro">Strukturfarben folgen der globalen Typ-Legende.</span>`; return; }
+    el.innerHTML = title + kinds.map((kind) => `<span class="color-swatch" style="color:${typeColor(kind)}"><i style="background:${typeColor(kind)}"></i>${esc(typeLabel(kind))}</span>`).join("") +
+      `<span class="micro">Mehrere Instanzen werden gemischt.</span>`;
+    return;
+  }
+  if (mode === "b1" || mode === "b2") {
+    const dim = mode === "b1" ? 1 : 2;
+    const values = scope === "mechanism" ? (data?.targets || []) : (data?.example_targets || []);
+    const max = Math.max(1, ...values.map((row) => Number(row?.[dim]) || 0));
+    const ramp = mode === "b1" ? BETTI_RAMP : B2_RAMP;
+    el.innerHTML = title + `<div class="color-scale"><span>0</span><div class="bar" style="background:${gradientCss(ramp)}"></div><span>${max}</span></div><span class="micro">Ziel-Betti ${mode === "b1" ? "b₁ (Löcher)" : "b₂ (Hohlräume)"}; mehr = wärmer.</span>`;
+    return;
+  }
+  if (mode === "error") {
+    el.innerHTML = title +
+      `<span class="color-swatch" style="color:${ERROR_RAMP[0]}"><i style="background:${ERROR_RAMP[0]}"></i>exakt</span>` +
+      `<span class="color-swatch" style="color:${ERROR_RAMP[1]}"><i style="background:${ERROR_RAMP[1]}"></i>±1</span>` +
+      `<span class="color-swatch" style="color:${ERROR_RAMP[2]}"><i style="background:${ERROR_RAMP[2]}"></i>±2</span>` +
+      `<span class="color-swatch" style="color:${ERROR_RAMP[3]}"><i style="background:${ERROR_RAMP[3]}"></i>≥3</span>` +
+      `<span class="color-swatch" style="color:#64748b"><i style="background:#64748b"></i>keine Pred</span>`;
+    return;
+  }
+  if (mode === "saliency") {
+    el.innerHTML = title + `<div class="color-scale"><span>niedrig</span><div class="bar" style="background:${gradientCss(SALIENCY_RAMP)}"></div><span>hoch</span></div><span class="micro">Punkte: ∂ŷ/∂x-Wichtigkeit · Beispiele/Reise: Output-Wert der gewählten Betti-Komponente.</span>`;
+    return;
+  }
+  if (mode === "complexity") {
+    el.innerHTML = title +
+      `<span class="color-swatch" style="color:${COMPLEXITY_RAMP[0]}"><i style="background:${COMPLEXITY_RAMP[0]}"></i>1 Instanz</span>` +
+      `<span class="color-swatch" style="color:${COMPLEXITY_RAMP[2]}"><i style="background:${COMPLEXITY_RAMP[2]}"></i>2</span>` +
+      `<span class="color-swatch" style="color:${COMPLEXITY_RAMP[4]}"><i style="background:${COMPLEXITY_RAMP[4]}"></i>3+</span>` +
+      `<span class="micro">Anzahl der kombinierten Strukturen pro Beispiel.</span>`;
+    return;
+  }
+  if (mode === "layer") {
+    const labels = scope === "mechanism" ? (data?.journey || []).map((e) => e.label) : (data?.layer_catalog || []).filter((x) => x.source === data?.source).map((x) => x.label);
+    el.innerHTML = title + `<div class="color-scale"><span>${esc(labels[0] || "Input")}</span><div class="bar" style="background:${gradientCss(LAYER_RAMP)}"></div><span>${esc(labels[labels.length - 1] || "Output")}</span></div><span class="micro">Tiefe im Netz; in der Layer-Reise bekommt jede Karte ihre eigene Farbe.</span>`;
+    return;
+  }
+  el.innerHTML = title;
+}
+
 function renderTypeLegend() {
   const el = $("#type-legend");
   if (!el || !state.config) return;
@@ -287,6 +477,9 @@ function renderTypeLegend() {
   if (!kinds.length) { el.innerHTML = ""; return; }
   el.innerHTML = `<span class="type-legend-title">FARBEN DER STRUKTUREN</span>` +
     kinds.map((kind) => `<span class="legend-type" style="color:${typeColor(kind)}" title="${esc(typeLabel(kind))}"><i style="background:${typeColor(kind)}"></i><b>${esc(typeShort(kind))}</b></span>`).join("");
+  if (state.analysis?.colorMode === "structure") {
+    renderAnalysisColorLegend(state.analysis.data, "analysis");
+  }
 }
 
 function shapeOptions() {
@@ -410,7 +603,7 @@ function hydrateForm() {
   const cfg = state.config;
   if (!cfg) return;
   $("#n-points").value = cfg.data.n_points;
-  $("#dataset-size").value = cfg.data.dataset_size ?? 50;
+  $("#dataset-size").value = cfg.data.dataset_size ?? 200;
   $("#seed").value = cfg.data.seed;
   $("#auto-mix").checked = !!cfg.data.auto_mix;
   renderComposition();
@@ -418,13 +611,13 @@ function hydrateForm() {
   $("#encoder").value = cfg.net.encoder || "deepsets";
   $("#encoder-width").value = cfg.net.encoder_width ?? 64;
   updateEncoderUI();
-  setArchMode(cfg.net.arch_mode);
+  setArchMode("manual");
   $("#layers-min").value = cfg.net.layers_min;
   $("#layers-max").value = cfg.net.layers_max;
   $("#width-min").value = cfg.net.width_min;
   $("#width-max").value = cfg.net.width_max;
-  renderLayerEditor(cfg.net.manual_widths || []);
   $("#activation").value = cfg.net.activation;
+  renderLayerEditor(cfg.net.manual_widths || [], cfg.net.layer_activations || []);
 
   setSlider("#rot-jitter", "#rot-val", cfg.data.rotate_jitter, true);
   setSlider("#scale-jitter", "#scale-val", cfg.data.scale_jitter, true);
@@ -432,6 +625,11 @@ function hydrateForm() {
   setSlider("#stretch", "#stretch-val", cfg.data.stretch ?? 0, true);
   setSlider("#noise", "#noise-val", cfg.data.noise, true);
   setSlider("#new-ratio", "#new-ratio-val", cfg.data.new_ratio ?? 0.2, true);
+  $("#refresh-rate").value = cfg.data.refresh_rate ?? 0.01;
+  const startMax = $("#start-buffer-max");
+  if (startMax) startMax.value = cfg.data.dataset_size ?? 200;
+  const startNew = $("#start-new-ratio");
+  if (startNew) startNew.value = Math.round((cfg.data.new_ratio ?? 0.2) * 100);
 
   $("#optimizer").value = cfg.train.optimizer;
   $("#loss").value = cfg.train.loss;
@@ -478,8 +676,9 @@ function collectConfig() {
       composition: composition.length ? composition : [{ type: "torus", count_min: 1, count_max: 1, size_min: 0.7, size_max: 1.0, mode: "surface", n: 2 }],
       auto_mix: $("#auto-mix").checked,
       n_points: clamp(toInt($("#n-points").value, 128), 32, 4096),
-      dataset_size: clamp(toInt($("#dataset-size").value, 100), 1, 512),
+      dataset_size: clamp(toInt($("#dataset-size").value, 200), 1, 512),
       new_ratio: clamp(toFloat($("#new-ratio").value, 0.2), 0, 1),
+      refresh_rate: clamp(toFloat($("#refresh-rate").value, 0.01), 0, 0.5),
       noise: clamp(toFloat($("#noise").value, 0), 0, 0.3),
       deform: clamp(toFloat($("#deform").value, 0), 0, 1),
       stretch: clamp(toFloat($("#stretch").value, 0), 0, 1),
@@ -497,6 +696,7 @@ function collectConfig() {
       width_min: clamp(toInt($("#width-min").value, 8), 8, 2048),
       width_max: clamp(toInt($("#width-max").value, 8), 8, 2048),
       manual_widths: manualWidths,
+      layer_activations: readLayerActivations(),
       activation: $("#activation").value,
     },
     train: {
@@ -715,21 +915,34 @@ function activateTab(name) {
     }
     populateAnalysisSamples();
     renderConfusion($("#confusion-grid"), state.snapshot?.confusion);
+    renderAnalysisOverview();
+    renderErrorExplorer();
+    if (!datasetCount) {
+      setAnalysisStatus("Trainingsbuffer leer");
+      const empty = $("#analysis-empty");
+      if (empty) { empty.textContent = "Starte zuerst ein Training."; empty.classList.remove("hidden"); }
+      return;
+    }
     refreshAnalysis(true);
     if (state.snapshot?.running) scheduleMechanismRefresh(true);
+    else if (!state.mechanism && (state.snapshot?.step || 0) > 0) refreshMechanism();
   } else if (name === "models") {
     updateModelDetails();
   }
 }
 
-async function refreshMechanism() {
-  if (state.mechanismLoading) return;
+async function refreshMechanism(force = false, quality = null) {
+  if (state.mechanismLoading) {
+    state.mechanismPendingQuality = quality || state.mechanismQuality;
+    return;
+  }
   state.mechanismLoading = true;
   state.mechanismLast = performance.now();
   const status = $("#mechanism-status");
-  if (status) status.textContent = "berechne …";
+  const selectedQuality = quality || state.mechanismQuality || "auto";
+  if (status) status.textContent = `berechne … (${selectedQuality === "auto" ? (state.snapshot?.running ? "schnell" : "tief") : selectedQuality})`;
   try {
-    const res = await fetch("/api/mechanism");
+    const res = await fetch(`/api/mechanism?quality=${encodeURIComponent(selectedQuality)}`);
     if (!res.ok) {
       let detail = res.statusText;
       try { const data = await res.json(); detail = data.detail || detail; } catch (_) { /* ignore */ }
@@ -740,12 +953,20 @@ async function refreshMechanism() {
     recordMechanism(data);
     renderMechanism(data);
     renderMechanismMethod(data);
-    if (status) status.textContent = `Schritt ${data.step} · ${data.n} Beispiele`;
+    if (status) {
+      const perf = data.compute_ms == null ? "" : ` · ${Number(data.compute_ms).toFixed(0)} ms${data.cached ? " cache" : ""}`;
+      status.textContent = `Schritt ${data.step} · ${data.n} Beispiele · ${data.n_layers || data.rows.length} Layer · ${data.quality || "auto"}${perf}`;
+    }
   } catch (err) {
     if (status) status.textContent = err.message || "fehlgeschlagen";
     toast(err.message || "Mechanik-Analyse fehlgeschlagen", true);
   } finally {
     state.mechanismLoading = false;
+    const pending = state.mechanismPendingQuality;
+    state.mechanismPendingQuality = null;
+    if (pending && state.activeTab === "analysis") {
+      refreshMechanism(true, pending);
+    }
   }
 }
 
@@ -757,11 +978,11 @@ function renderMechanism(data) {
   const best = data.best_layer_id;
   const table = $("#mechanism-table");
   if (table) {
-    table.innerHTML = `<table><thead><tr><th>Layer</th><th>Shape</th><th>MAE b₀</th><th>b₁</th><th>b₂</th><th>Exact</th><th>kNN</th><th>R²</th><th>eff.dim</th></tr></thead><tbody>` +
+    table.innerHTML = `<table><thead><tr><th>Layer</th><th>Stage</th><th>Shape</th><th>MAE b₀</th><th>b₁</th><th>b₂</th><th>Exact</th><th>kNN</th><th>R²</th><th>eff.dim</th></tr></thead><tbody>` +
       rows.map((row) => {
         const mae = row.probe_mae.map((v) => v == null ? "–" : v.toFixed(2)).join("</td><td>");
         const cls = row.probe_mae_mean != null && row.probe_mae_mean < 0.25 ? "probe-good" : "probe-bad";
-        return `<tr class="${row.id === best ? "best" : ""}"><td>${esc(row.label)}</td><td>${row.shape.join("×")}</td><td>${mae}</td><td class="${cls}">${row.probe_exact == null ? "–" : (100 * row.probe_exact).toFixed(0) + "%"}</td><td>${row.knn_mae == null ? "–" : row.knn_mae.toFixed(2)}</td><td>${row.probe_r2 == null ? "–" : row.probe_r2.toFixed(2)}</td><td>${row.effective_rank.toFixed(1)}</td></tr>`;
+        return `<tr class="layer-row ${row.id === best ? "best" : ""}" data-focus-layer="${esc(row.id)}" title="Klick öffnet diese Schicht in der Sonde"><td>${esc(row.label)}</td><td>${esc(row.stage || "layer")}</td><td>${row.shape.join("×")}</td><td>${mae}</td><td class="${cls}">${row.probe_exact == null ? "–" : (100 * row.probe_exact).toFixed(0) + "%"}</td><td>${row.knn_mae == null ? "–" : row.knn_mae.toFixed(2)}</td><td>${row.probe_r2 == null ? "–" : row.probe_r2.toFixed(2)}</td><td>${row.effective_rank.toFixed(1)}</td></tr>`;
       }).join("") + `</tbody></table>`;
   }
   const canvas = $("#mechanism-cka");
@@ -796,10 +1017,12 @@ function renderMechanism(data) {
       const items = units.filter((u) => u.dim === dim).slice(0, 6);
       return `<div class="atlas-block"><h4>Top-Units für ${["b₀", "b₁", "b₂"][dim]}</h4>${items.map((u) => {
         const width = Math.min(100, Math.abs(u.corr) * 100);
-        return `<div class="atlas-row"><span>#${u.unit}</span><span class="bar"><i style="width:${width}%"></i></span><b>${u.corr.toFixed(2)}</b></div>`;
+        const dimColor = ["#22d3ee", "#f472b6", "#fbbf24"][dim];
+        return `<div class="atlas-row"><span>#${u.unit}</span><span class="bar"><i style="width:${width}%;background:${dimColor}"></i></span><b style="color:${dimColor}">${u.corr.toFixed(2)}</b></div>`;
       }).join("") || '<div class="empty-small">–</div>'}</div>`;
     }).join("");
   }
+  renderAnalysisOverview();
 }
 
 function recordMechanism(data) {
@@ -818,6 +1041,9 @@ function recordMechanism(data) {
     bestLayer: bestRow?.label || "–",
     dims,
     bestByDim: data.best_by_dim || [],
+    dataExact: data.data_exact ?? null,
+    outputExact: data.output_exact ?? outputRow?.probe_exact ?? null,
+    phase: data.phase || "early",
   };
   const history = state.mechanismHistory;
   if (history.length && data.step < history[history.length - 1].step) {
@@ -841,6 +1067,13 @@ function recordMechanism(data) {
       }
       if (previous.bestLayer !== entry.bestLayer) {
         events.unshift({ step: entry.step, text: `Beste Repräsentation wandert: ${previous.bestLayer} → ${entry.bestLayer}` });
+      }
+      if (previous.dataExact != null && entry.dataExact != null) {
+        [[0.5, "50 %"], [0.8, "80 %"], [0.95, "95 %"]].forEach(([threshold, label]) => {
+          if (previous.dataExact < threshold && entry.dataExact >= threshold) {
+            events.unshift({ step: entry.step, text: `Meilenstein: ${label} des Buffers exakt (${entry.dataExact.toFixed(2)})` });
+          }
+        });
       }
       if (events.length > 16) events.length = 16;
     }
@@ -891,6 +1124,13 @@ function renderMechanismTimeline() {
   const plotW = w - padL - padR, plotH = h - padT - padB;
   const px = (step) => padL + ((step - xMin) / Math.max(1, xMax - xMin)) * plotW;
   const py = (value) => padT + (1 - value / yMax) * plotH;
+  const phaseFill = { early: "rgba(251,113,133,.035)", fitting: "rgba(251,191,36,.04)", solved: "rgba(163,230,53,.05)" };
+  history.forEach((entry, index) => {
+    if (!index) return;
+    const prev = history[index - 1];
+    ctx.fillStyle = phaseFill[prev.phase] || "transparent";
+    ctx.fillRect(px(prev.step), padT, Math.max(1, px(entry.step) - px(prev.step)), plotH);
+  });
   ctx.strokeStyle = "rgba(148,163,184,.1)";
   for (let i = 0; i <= 3; i++) {
     const y = padT + (i / 3) * plotH;
@@ -968,12 +1208,13 @@ function scheduleMechanismRefresh(force = false) {
   if (!state.snapshot?.running) return;
   if (!state.mechanismLive || state.activeTab !== "analysis" || state.mechanismLoading) return;
   const now = performance.now();
-  if (!force && now - (state.mechanismLast || 0) < 4000) return;
-  refreshMechanism();
+  const interval = state.mechanismQuality === "deep" ? 7000 : 4000;
+  if (!force && now - (state.mechanismLast || 0) < interval) return;
+  refreshMechanism(force, state.mechanismQuality === "auto" ? "fast" : state.mechanismQuality);
 }
 
 function bindMechanismControls() {
-  $("#mechanism-refresh")?.addEventListener("click", refreshMechanism);
+  $("#mechanism-refresh")?.addEventListener("click", () => refreshMechanism(true, state.mechanismQuality === "auto" ? "deep" : state.mechanismQuality));
   $("#mechanism-methods")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-method]");
     if (!btn) return;
@@ -1012,7 +1253,7 @@ function confusionHTML(confusion) {
       const cells = row.map((count, predLabel) => {
         const v = Math.max(0, Math.min(1, count / max));
         const cls = trueLabel === predLabel ? "diag" : "off";
-        return `<div class="cm-cell ${count ? cls : ""}" style="--v:${v.toFixed(3)}" title="wahr ${labels[trueLabel]} → vorhergesagt ${labels[predLabel]}: ${count}">${count || ""}</div>`;
+        return `<div class="cm-cell ${count ? cls : ""}" data-dim="${dim}" data-true="${trueLabel}" data-pred="${predLabel}" data-count="${count}" style="--v:${v.toFixed(3)}" title="wahr ${labels[trueLabel]} → vorhergesagt ${labels[predLabel]}: ${count}${count ? " · Klick filtert Beispiele" : ""}">${count || ""}</div>`;
       }).join("");
       return `<div class="cm-head">${labels[trueLabel]}</div>${cells}`;
     }).join("");
@@ -1028,6 +1269,20 @@ function renderConfusion(container, confusion) {
   if (!container) return;
   container.innerHTML = confusionHTML(confusion);
   if (container.id === "confusion-grid") {
+    container.querySelectorAll(".cm-cell[data-dim]").forEach((cell) => {
+      if (!toInt(cell.dataset.count, 0)) return;
+      cell.classList.add("clickable");
+      cell.addEventListener("click", () => {
+        state.analysis.errorFilter = {
+          dim: toInt(cell.dataset.dim, 0),
+          trueValue: toInt(cell.dataset.true, 0),
+          predValue: toInt(cell.dataset.pred, 0),
+        };
+        state.analysis.errorMode = "errors";
+        renderErrorExplorer();
+        scrollAnalysisSection("analysis-errors");
+      });
+    });
     const exact = $("#confusion-exact");
     if (exact && confusion) {
       exact.textContent = `Exact ${confusion.exact_correct}/${confusion.exact_total} · ${(100 * confusion.exact_correct / Math.max(1, confusion.exact_total)).toFixed(1)}%`;
@@ -1063,14 +1318,51 @@ function populateAnalysisLayers(catalog, source, selected) {
   if (selected && options.some((item) => item.id === selected)) select.value = selected;
 }
 
+function setAnalysisBusy(busy) {
+  const status = $("#analysis-status");
+  if (status) {
+    status.classList.toggle("busy", !!busy);
+  }
+  const page = $("#tab-analysis");
+  if (page) page.classList.toggle("analysis-busy", !!busy);
+}
+
+function analysisRequestKey(analysis) {
+  return [
+    state.snapshot?.step ?? "x",
+    analysis.sample,
+    analysis.source,
+    analysis.layer || "auto",
+    analysis.maxdim,
+    analysis.output,
+    analysis.epsilon == null ? "auto" : Number(analysis.epsilon).toFixed(4),
+  ].join("|");
+}
+
 async function refreshAnalysis(force = false) {
   if (state.activeTab !== "analysis") return;
   const analysis = state.analysis;
-  if (analysis.loading) return;
-  const now = performance.now();
-  if (!force && now - analysis.last < 1200) return;
-  analysis.last = now;
+  if (!state.snapshot?.dataset?.length) {
+    setAnalysisStatus("Trainingsbuffer leer");
+    renderAnalysisOverview();
+    return;
+  }
+  const key = analysisRequestKey(analysis);
+  if (!force) {
+    if (analysis.loading && analysis.requestKey === key) return;
+    if (analysis.lastKey === key && analysis.lastAt && performance.now() - analysis.lastAt < 900) return;
+  }
+  if (analysis.controller) {
+    try { analysis.controller.abort(); } catch (_) { /* ignore */ }
+  }
+  analysis.requestId += 1;
+  const requestId = analysis.requestId;
+  const controller = new AbortController();
+  analysis.controller = controller;
+  analysis.requestKey = key;
   analysis.loading = true;
+  analysis.lastAt = performance.now();
+  setAnalysisBusy(true);
   setAnalysisStatus("berechne …");
   const params = new URLSearchParams({
     sample: String(analysis.sample),
@@ -1081,13 +1373,14 @@ async function refreshAnalysis(force = false) {
   if (analysis.layer) params.set("layer", analysis.layer);
   if (analysis.epsilon != null) params.set("epsilon", String(analysis.epsilon));
   try {
-    const res = await fetch(`/api/analysis?${params}`);
+    const res = await fetch(`/api/analysis?${params}`, { signal: controller.signal });
     if (!res.ok) {
       let detail = res.statusText;
       try { const data = await res.json(); detail = data.detail || detail; } catch (_) { /* ignore */ }
       throw new Error(detail);
     }
     const data = await res.json();
+    if (requestId !== analysis.requestId) return;
     analysis.data = data;
     analysis.catalog = data.layer_catalog;
     analysis.source = data.source;
@@ -1107,14 +1400,58 @@ async function refreshAnalysis(force = false) {
     slider.value = String(analysis.epsilon);
     $("#analysis-eps-val").textContent = Number(analysis.epsilon).toFixed(4);
     renderAnalysis(data);
-    setAnalysisStatus(`Schritt ${data.step} · ${data.mode} · ${data.layer_id}`);
+    renderAnalysisOverview();
+    renderErrorExplorer();
+    const perf = data.compute_ms == null ? "" : ` · ${Number(data.compute_ms).toFixed(0)} ms${data.cached ? " · cache" : ""}`;
+    setAnalysisStatus(`Schritt ${data.step} · ${data.mode} · ${data.layer_id}${perf}`);
+    analysis.lastKey = key;
   } catch (err) {
+    if (err?.name === "AbortError") return;
+    if (requestId !== analysis.requestId) return;
     setAnalysisStatus(err.message || "Analyse fehlgeschlagen", true);
     const empty = $("#analysis-empty");
     if (empty) { empty.textContent = err.message || "Analyse nicht verfügbar"; empty.classList.remove("hidden"); }
   } finally {
-    analysis.loading = false;
+    if (requestId === analysis.requestId) {
+      analysis.loading = false;
+      analysis.controller = null;
+      setAnalysisBusy(false);
+    }
   }
+}
+
+function analysisLayerOptions() {
+  return $$("#analysis-layer option").map((option) => option.value);
+}
+
+function focusAnalysisLayer(layerId, { scroll = true } = {}) {
+  if (!layerId) return;
+  const select = $("#analysis-layer");
+  if (select) {
+    const available = analysisLayerOptions();
+    if (!available.includes(layerId)) return;
+    select.value = layerId;
+  }
+  state.analysis.source = "examples";
+  state.analysis.layer = layerId;
+  state.analysis.epsilon = null;
+  refreshAnalysis(true);
+  if (scroll) scrollAnalysisSection("analysis-focus");
+}
+
+function stepAnalysisLayer(delta) {
+  const options = analysisLayerOptions();
+  if (!options.length) return;
+  const current = Math.max(0, options.indexOf(state.analysis.layer || options[0]));
+  const next = options[(current + delta + options.length) % options.length];
+  focusAnalysisLayer(next, { scroll: false });
+}
+
+function bestAnalysisLayer() {
+  const best = state.mechanism?.best_layer_id;
+  if (best) { focusAnalysisLayer(best); return; }
+  const status = $("#analysis-status");
+  if (status) status.textContent = "Erst Mechanik messen – dann kenne ich die beste Schicht.";
 }
 
 function renderAnalysis(data) {
@@ -1122,14 +1459,28 @@ function renderAnalysis(data) {
   if (empty) empty.classList.add("hidden");
   const layer = (data.layer_catalog || []).find((item) => item.id === data.layer_id);
   $("#analysis-layer-title").textContent = layer ? layer.label : "PCA der Aktivierungen";
+  const sampleMeta = $("#analysis-sample-meta");
+  if (sampleMeta) {
+    const sample = data.sample || {};
+    const target = (sample.betti || []).map((value) => Math.round(value));
+    const pred = sample.pred_rounded || null;
+    const err = pred ? target.reduce((sum, value, dim) => sum + Math.abs(value - pred[dim]), 0) : null;
+    const layerShape = layer ? layer.shape.join("×") : "–";
+    sampleMeta.innerHTML = `<b>${esc(compositionSummary(sample.composition) || "leer")}</b><span>Ziel [${target.join(",")}] · Netz [${pred ? pred.join(",") : "–"}] · ${err == null ? "–" : err === 0 ? "exakt" : `Δ ${err}`} · ${esc(layerShape)}</span>`;
+    sampleMeta.classList.toggle("ok", err === 0);
+  }
   const explained = data.pca.explained || [0, 0, 0];
   $("#analysis-explained").textContent = `PC1 ${(100 * explained[0]).toFixed(1)}% · PC2 ${(100 * explained[1]).toFixed(1)}% · PC3 ${(100 * explained[2]).toFixed(1)}%`;
   $("#analysis-shape").textContent = `Shape ${data.stats.shape.join("×")} · n=${data.stats.n_points}`;
   $("#analysis-eps-val").textContent = Number(data.tda?.epsilon ?? 0).toFixed(4);
   $("#analysis-saliency-out").textContent = ["b₀", "b₁", "b₂"][data.saliency.output_index] || "–";
+  $$("#tda-views button").forEach((button) => button.classList.toggle("active", button.dataset.view === state.analysis.tdaView));
   renderAnalysisPCA(data);
-  renderAnalysisBarcode(data);
+  renderAnalysisColorLegend(data, "analysis");
+  renderAnalysisTDA(data);
   renderAnalysisSaliency(data);
+  state.analysis.pca3dDirty = false;
+  state.analysis.saliencyDirty = false;
   renderAnalysisFormulas(data);
   const tda = data.tda || {};
   $("#analysis-tda-status").textContent = tda.available ? `H0–H${tda.maxdim}` : "TDA aus";
@@ -1175,14 +1526,7 @@ function projectOrbit(point, orbit, w, h, scale = 0.72) {
 }
 
 function analysisPointColor(data, idx) {
-  if (Array.isArray(data.example_preds) && data.example_preds[idx]) {
-    const value = data.example_preds[idx][data.saliency?.output_index ?? 1] || 0;
-    return PALETTE[Math.round(clamp(value / Math.max(1, ...data.example_preds.map((row) => row[data.saliency?.output_index ?? 1] || 0)), 0, 1) * (PALETTE.length - 1)) % PALETTE.length];
-  }
-  if (data.source === "points" && Array.isArray(data.input_labels)) {
-    return PALETTE[data.input_labels[idx] % PALETTE.length];
-  }
-  return PALETTE[idx % PALETTE.length];
+  return analysisColor(data, idx, state.analysis.colorMode);
 }
 
 function drawAnalysisPCA3D(data) {
@@ -1208,11 +1552,13 @@ function drawAnalysisPCA3D(data) {
     return { x: q[0], y: q[1], z: q[2], persp: q[3], idx };
   }).sort((a, b) => a.z - b.z);
   ctx.globalCompositeOperation = "lighter";
+  state.analysis.pcaScreen = [];
   for (const point of pts) {
     const sprite = pointSprite(analysisPointColor(data, point.idx));
     const r = Math.max(1.3, Math.min(w, h) * 0.009 * point.persp * 2.2);
     ctx.globalAlpha = clamp(0.35 + 0.65 * (1 - (point.z + 1.4) / 2.8), 0.2, 1);
     ctx.drawImage(sprite, point.x - r, point.y - r, r * 2, r * 2);
+    state.analysis.pcaScreen.push({ x: point.x, y: point.y, idx: point.idx });
   }
   ctx.restore();
 }
@@ -1220,10 +1566,15 @@ function drawAnalysisPCA3D(data) {
 function renderMechanismJourney(data) {
   const wrap = $("#mechanism-journey");
   if (!wrap || !data?.journey?.length) return;
-  const targets = data.targets || [];
-  wrap.innerHTML = data.journey.map((entry) => `<div class="journey-card" data-layer="${esc(entry.id)}" title="Layer ${esc(entry.label)} · Klick für Detailansicht"><canvas data-layer="${esc(entry.id)}"></canvas><b>${esc(entry.label)}</b><small>${entry.shape.join("×")} · PC ${(100 * entry.explained[0]).toFixed(0)}%</small></div>`).join("");
+  const mode = state.analysis.colorMode;
+  const layers = data.journey;
+  wrap.innerHTML = data.journey.map((entry, entryIndex) => {
+    const accent = rampColor(LAYER_RAMP, layers.length > 1 ? entryIndex / (layers.length - 1) : 0.5);
+    return `<div class="journey-card depth-fade" data-layer="${esc(entry.id)}" style="--journey-accent:${accent}" title="Layer ${esc(entry.label)} · Klick für Detailansicht"><canvas data-layer="${esc(entry.id)}"></canvas><b>${esc(entry.label)}</b><small>${entry.shape.join("×")} · PC ${(100 * entry.explained[0]).toFixed(0)}%</small></div>`;
+  }).join("");
   $$("#mechanism-journey canvas").forEach((canvas) => {
-    const entry = data.journey.find((item) => item.id === canvas.dataset.layer);
+    const entryIndex = layers.findIndex((item) => item.id === canvas.dataset.layer);
+    const entry = layers[entryIndex];
     if (!entry) return;
     const { ctx, w, h } = fitCanvas(canvas);
     ctx.clearRect(0, 0, w, h);
@@ -1235,16 +1586,15 @@ function renderMechanismJourney(data) {
     const pad = 8;
     const sx = (v) => pad + ((v - minX) / (maxX - minX)) * (w - 2 * pad);
     const sy = (v) => h - pad - ((v - minY) / (maxY - minY)) * (h - 2 * pad);
-    const b1max = Math.max(1, ...targets.map((t) => t[1] || 0));
     ctx.save(); ctx.globalCompositeOperation = "lighter";
     entry.coords.forEach((p, idx) => {
-      const t = clamp((targets[idx]?.[1] || 0) / b1max, 0, 1);
-      const sprite = pointSprite(PALETTE[Math.round(t * (PALETTE.length - 1))]);
-      ctx.globalAlpha = 0.8;
+      const sprite = pointSprite(journeyColor(data, entry, idx, mode, entryIndex));
+      ctx.globalAlpha = 0.82;
       ctx.drawImage(sprite, sx(p[0]) - 3, sy(p[1]) - 3, 6, 6);
     });
     ctx.restore();
   });
+  renderAnalysisColorLegend(data, "mechanism");
   $$("#mechanism-journey .journey-card").forEach((card) => card.addEventListener("click", () => {
     state.analysis.source = "examples";
     state.analysis.layer = card.dataset.layer;
@@ -1253,7 +1603,6 @@ function renderMechanismJourney(data) {
     document.querySelector(".lab-grid")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }));
 }
-
 function renderAnalysisPCA(data) {
   const canvas = $("#analysis-pca");
   if (!canvas) return;
@@ -1287,19 +1636,14 @@ function renderAnalysisPCA(data) {
   ctx.fillText(`PC${ix + 1} →`, w - 48, h - 8);
   ctx.save(); ctx.translate(10, 78); ctx.rotate(-Math.PI / 2); ctx.fillText(`PC${iy + 1} →`, 0, 0); ctx.restore();
   ctx.globalCompositeOperation = "lighter";
-  let values = null;
-  if (data.source === "examples" && Array.isArray(data.example_preds)) {
-    values = data.example_preds.map((row) => row[data.saliency?.output_index ?? 1] || 0);
-  }
-  const vmax = values ? Math.max(1, ...values) : 1;
+  state.analysis.pcaScreen = [];
   coords.forEach((point, idx) => {
-    let colorIndex = idx;
-    if (values) colorIndex = Math.round((values[idx] / vmax) * (PALETTE.length - 1));
-    else if (Array.isArray(data.input_labels) && data.source === "points") colorIndex = data.input_labels[idx] || 0;
-    const sprite = pointSprite(PALETTE[colorIndex % PALETTE.length]);
+    const sprite = pointSprite(analysisColor(data, idx, state.analysis.colorMode));
     const r = Math.max(2.0, Math.min(w, h) * 0.012);
     ctx.globalAlpha = 0.85;
-    ctx.drawImage(sprite, sx(point[ix]) - r, sy(point[iy]) - r, r * 2, r * 2);
+    const px = sx(point[ix]), py = sy(point[iy]);
+    ctx.drawImage(sprite, px - r, py - r, r * 2, r * 2);
+    state.analysis.pcaScreen.push({ x: px, y: py, idx });
   });
   ctx.restore();
 }
@@ -1398,7 +1742,624 @@ function renderAnalysisFormulas(data) {
   $("#analysis-formulas").innerHTML = parts.join("\n\n");
 }
 
+
+/* ---------------------------------------------------- analysis cockpit */
+const ANALYSIS_PHASES = {
+  early: { label: "Frühphase", tone: "rose", hint: "Das Netz sammelt erst Struktur." },
+  fitting: { label: "Formt sich", tone: "amber", hint: "Betti-Information wird lesbar." },
+  solved: { label: "Gelöst", tone: "lime", hint: "Der Buffer ist weitgehend korrekt." },
+};
+
+function scrollAnalysisSection(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+  $$("#analysis-subnav button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.scroll === id);
+  });
+}
+
+function datasetDiagnostics() {
+  const dataset = state.snapshot?.dataset || [];
+  const rows = [];
+  for (let idx = 0; idx < dataset.length; idx += 1) {
+    const item = dataset[idx];
+    if (!item?.pred_rounded || !Array.isArray(item.betti)) continue;
+    const diffs = item.betti.map((value, dim) => Math.abs(Math.round(value) - (item.pred_rounded[dim] ?? 0)));
+    rows.push({
+      slot: Number.isFinite(item.slot) ? item.slot : idx,
+      item,
+      target: item.betti,
+      pred: item.pred_rounded,
+      diffs,
+      err: diffs.reduce((sum, value) => sum + value, 0),
+      exact: diffs.every((value) => value === 0),
+    });
+  }
+  const wrong = rows.filter((row) => !row.exact);
+  const correct = rows.filter((row) => row.exact);
+  const dimErr = [0, 1, 2].map((dim) => rows.reduce((sum, row) => sum + row.diffs[dim], 0));
+  return { dataset, rows, wrong, correct, dimErr };
+}
+
+function phaseInfo(phase) {
+  return ANALYSIS_PHASES[phase] || ANALYSIS_PHASES.early;
+}
+
+function renderAnalysisOverview() {
+  const cards = $("#analysis-overview-cards");
+  const next = $("#analysis-next");
+  const phaseChip = $("#analysis-phase");
+  if (!cards || !next) return;
+  const snap = state.snapshot;
+  const dataset = snap?.dataset || [];
+  const mech = state.mechanism;
+  const diag = datasetDiagnostics();
+  const hasData = diag.rows.length > 0;
+  const exact = mech?.data_exact ?? (hasData ? diag.correct.length / Math.max(1, diag.rows.length) : null);
+  let phase = mech?.phase;
+  if (!phase) phase = exact == null ? "early" : exact >= 0.9 ? "solved" : exact >= 0.35 ? "fitting" : "early";
+  const phaseMeta = phaseInfo(phase);
+  if (phaseChip) {
+    phaseChip.textContent = `Phase · ${phaseMeta.label}`;
+    phaseChip.dataset.tone = phaseMeta.tone;
+    phaseChip.title = phaseMeta.hint;
+  }
+  const source = $("#overview-source");
+  if (source) {
+    source.textContent = dataset.length
+      ? `Step ${snap?.step ?? 0} · ${dataset.length} Beispiele · ${snap?.running ? "live" : "pausiert"}`
+      : "warte auf Trainingsbuffer";
+  }
+  const perf = $("#overview-perf");
+  if (perf) {
+    const parts = [];
+    if (state.analysis.data?.compute_ms != null) parts.push(`Sonde ${Number(state.analysis.data.compute_ms).toFixed(0)} ms${state.analysis.data.cached ? " cache" : ""}`);
+    if (mech?.compute_ms != null) parts.push(`Mechanik ${Number(mech.compute_ms).toFixed(0)} ms${mech.cached ? " cache" : ""}`);
+    perf.textContent = parts.join(" · ") || "–";
+  }
+  if (!dataset.length) {
+    cards.innerHTML = `
+      <article class="overview-card tone-cyan"><span>Status</span><b>Noch kein Buffer</b><small>Starte ein paar Trainingsschritte, dann öffnet sich das Labor.</small></article>
+      <article class="overview-card tone-amber"><span>Was du brauchst</span><b>Training</b><small>Der Replay-Buffer erzeugt Beispiele und Vorhersagen.</small></article>
+      <article class="overview-card tone-violet"><span>Danach</span><b>Layer-Sonde</b><small>Jede Schicht wird lesbar: PCA, TDA, Probes, Saliency.</small></article>
+      <article class="overview-card tone-lime"><span>Nächster Schritt</span><b>Zum Training</b><small>Dort startest du den Lauf mit einem Klick.</small></article>`;
+    next.innerHTML = `<button class="btn btn-primary" type="button" data-overview-action="train">Zum Training</button><span class="micro">Tipp: Start-Presets laden eine sinnvolle Struktur.</span>`;
+    renderLandscape(null);
+    return;
+  }
+  const wrong = diag.wrong.length;
+  const b1Best = (mech?.best_by_dim || []).find((entry) => entry.dim === 1);
+  const bestLayer = mech?.best_layer || "noch nicht gemessen";
+  const bestMae = mech?.best_mae;
+  const stale = !!(mech && snap && mech.step !== snap.step);
+  const wrongValue = hasData ? `${wrong}/${diag.rows.length}` : "–";
+  const worstDim = hasData ? diag.dimErr.indexOf(Math.max(...diag.dimErr)) : null;
+  cards.innerHTML = `
+    <article class="overview-card tone-${phaseMeta.tone}">
+      <span>Phase · ${esc(phaseMeta.label)}</span>
+      <b>${exact == null ? "–" : `${(100 * exact).toFixed(1)}%`} <small>exact</small></b>
+      <small>${esc(phaseMeta.hint)}${hasData ? ` · ${wrong} Fehler im Buffer` : ""}${stale ? " · Mechanik veraltet" : ""}</small>
+    </article>
+    <article class="overview-card tone-lime ${mech ? "clickable" : ""}" ${mech ? `data-overview-action="best-layer"` : ""}>
+      <span>Beste Schicht</span>
+      <b>${esc(bestLayer)}</b>
+      <small>${bestMae == null ? "Mechanik messen, um die lesbarste Schicht zu finden." : `CV-MAE ${bestMae.toFixed(2)} · ${stale ? "veraltet – neu messen" : "aktuell"}`}</small>
+    </article>
+    <article class="overview-card tone-violet">
+      <span>b₁-Signal</span>
+      <b>${b1Best ? esc(b1Best.layer) : "noch unklar"}</b>
+      <small>${b1Best ? `${b1Best.mae == null ? "MAE –" : `MAE ${Number(b1Best.mae).toFixed(2)}`} · ${(mech?.n || 0)} Beispiele · ${(mech?.n_layers || 0)} Layer` : "Lineare Probe über alle Layer zeigt, wo Löcher entstehen."}</small>
+    </article>
+    <article class="overview-card tone-${hasData && wrong ? "rose" : "lime"} ${hasData ? "clickable" : ""}" ${hasData ? `data-overview-action="errors"` : ""}>
+      <span>Fehlerbild</span>
+      <b>${wrongValue}</b>
+      <small>${hasData ? (wrong ? `meiste Abweichung: b${worstDim} · klick zum Filtern` : "keine gerundeten Fehler im Buffer") : "noch keine Vorhersagen"}</small>
+    </article>`;
+  const actions = [];
+  if (mech) actions.push(`<button class="btn btn-ghost" type="button" data-overview-action="best-layer">Beste Schicht öffnen</button>`);
+  if (stale || !mech) actions.push(`<button class="btn btn-primary" type="button" data-overview-action="mechanism">${stale ? "Mechanik neu messen" : "Mechanik messen"}</button>`);
+  if (hasData) actions.push(`<button class="btn btn-ghost" type="button" data-overview-action="errors">Fehler ansehen</button>`);
+  actions.push(`<span class="micro">${state.snapshot?.running ? "Live-Messung läuft automatisch weiter." : "Pausiert: Parameter ändern oder manuell neu messen."}</span>`);
+  next.innerHTML = actions.join("");
+  const bestButton = $("#analysis-best-layer");
+  if (bestButton) {
+    bestButton.disabled = !mech?.best_layer_id;
+    bestButton.title = mech?.best_layer_id ? `Beste Schicht öffnen: ${mech.best_layer}` : "Erst Mechanik messen";
+  }
+  renderLandscape(mech);
+}
+
+function renderLandscape(data) {
+  const empty = $("#probe-empty");
+  const status = $("#landscape-status");
+  const bestWrap = $("#analysis-best-layers");
+  const stageWrap = $("#analysis-stage-summary");
+  if (!bestWrap || !stageWrap) return;
+  if (!data?.rows?.length) {
+    if (empty) empty.classList.remove("hidden");
+    if (status) status.textContent = state.snapshot?.dataset?.length ? "noch nicht gemessen" : "warte auf Buffer";
+    bestWrap.innerHTML = `<div class="best-layer-card skeleton"><span>Gesamt</span><b>–</b><small>Mechanik messen</small></div>` +
+      ["b₀", "b₁", "b₂"].map((label) => `<div class="best-layer-card skeleton"><span>${label}</span><b>–</b><small>–</small></div>`).join("");
+    stageWrap.innerHTML = "";
+    drawProbeCurve(null);
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+  if (status) {
+    const cached = data.cached ? " · cache" : "";
+    const ms = data.compute_ms == null ? "" : ` · ${Number(data.compute_ms).toFixed(0)} ms${cached}`;
+    status.textContent = `${data.rows.length} Layer · ${data.n} Beispiele · ${data.phase}${ms}`;
+  }
+  const overall = {
+    label: "Gesamt", value: data.best_layer, mae: data.best_mae, id: data.best_layer_id,
+    hint: "bester Mittelwert über b₀/b₁/b₂",
+  };
+  const dimensions = (data.best_by_dim || []).map((entry) => ({
+    label: `b${entry.dim}`, value: entry.layer, mae: entry.mae,
+    id: (data.rows.find((row) => row.label === entry.layer) || {}).id,
+    hint: `beste Schicht für ${entry.label}`,
+  }));
+  bestWrap.innerHTML = [overall, ...dimensions].map((entry) => `
+    <button class="best-layer-card clickable ${entry.id === data.best_layer_id ? "best" : ""}" type="button" ${entry.id ? `data-focus-layer="${esc(entry.id)}"` : ""}>
+      <span>${esc(entry.label)}</span>
+      <b>${esc(entry.value || "–")}</b>
+      <small>${entry.mae == null ? "kein Wert" : `MAE ${Number(entry.mae).toFixed(2)}`} · ${esc(entry.hint)}</small>
+    </button>`).join("");
+  const stageNames = { input: "Input", encoder: "Encoder", pool: "Pool", head: "Head", output: "Output" };
+  const stages = [];
+  for (const row of data.rows) {
+    const name = stageNames[row.stage] || row.stage || "Layer";
+    let stage = stages.find((item) => item.name === name);
+    if (!stage) { stage = { name, rows: [] }; stages.push(stage); }
+    stage.rows.push(row);
+  }
+  stageWrap.innerHTML = stages.map((stage) => {
+    const best = stage.rows.reduce((a, b) => (b.probe_mae_mean != null && (a.probe_mae_mean == null || b.probe_mae_mean < a.probe_mae_mean) ? b : a), stage.rows[0]);
+    const dims = (best.probe_mae || []).map((value) => value == null ? "–" : Number(value).toFixed(2));
+    return `<button class="stage-chip" type="button" data-focus-layer="${esc(best.id)}"><span>${esc(stage.name)}</span><b>${esc(best.label)}</b><small>${dims.map((value, dim) => `b${dim} ${value}`).join(" · ")}</small></button>`;
+  }).join("");
+  drawProbeCurve(data);
+}
+
+function drawProbeCurve(data) {
+  const canvas = $("#mechanism-probe-curve");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  state.analysis.probeScreen = [];
+  if (!data?.rows?.length) {
+    ctx.fillStyle = "rgba(148,163,184,.55)";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.fillText("Noch keine Layer-Messung.", 14, h / 2);
+    return;
+  }
+  const rows = data.rows;
+  const left = 42, right = 18, top = 18, bottom = 34;
+  const plotW = w - left - right, plotH = h - top - bottom;
+  const values = [];
+  rows.forEach((row) => {
+    (row.probe_mae || []).forEach((value) => { if (value != null && Number.isFinite(value)) values.push(value); });
+    if (row.probe_mae_mean != null) values.push(row.probe_mae_mean);
+    if (row.knn_mae != null) values.push(row.knn_mae);
+  });
+  const yMax = Math.max(0.15, ...values) * 1.12;
+  const x = (index) => left + (rows.length <= 1 ? plotW / 2 : (index / (rows.length - 1)) * plotW);
+  const y = (value) => top + (1 - Math.min(value, yMax) / yMax) * plotH;
+  const stageColors = { input: "rgba(34,211,238,.045)", encoder: "rgba(167,139,250,.055)", pool: "rgba(251,191,36,.045)", head: "rgba(244,114,182,.045)", output: "rgba(163,230,53,.055)" };
+  let stageStart = 0;
+  for (let i = 1; i <= rows.length; i += 1) {
+    if (i === rows.length || rows[i].stage !== rows[stageStart].stage) {
+      const x0 = Math.max(left, x(stageStart) - (stageStart ? (plotW / Math.max(1, rows.length - 1)) / 2 : 0));
+      const x1 = Math.min(w - right, x(i - 1) + (i < rows.length ? (plotW / Math.max(1, rows.length - 1)) / 2 : 0));
+      ctx.fillStyle = stageColors[rows[stageStart].stage] || "rgba(148,163,184,.035)";
+      ctx.fillRect(x0, top, Math.max(1, x1 - x0), plotH);
+      if (x1 - x0 > 42) {
+        ctx.fillStyle = "rgba(148,163,184,.5)";
+        ctx.font = "7px ui-monospace, monospace";
+        ctx.fillText(rows[stageStart].stage, x0 + 4, top + 9);
+      }
+      stageStart = i;
+    }
+  }
+  ctx.strokeStyle = "rgba(148,163,184,.1)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i += 1) {
+    const yy = top + (i / 4) * plotH;
+    ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(w - right, yy); ctx.stroke();
+    ctx.fillStyle = "rgba(148,163,184,.55)";
+    ctx.font = "8px ui-monospace, monospace";
+    ctx.fillText((yMax * (1 - i / 4)).toFixed(2), 2, yy + 3);
+  }
+  const lines = [
+    { key: "probe_mae", dim: 0, color: "#22d3ee", label: "b₀" },
+    { key: "probe_mae", dim: 1, color: "#a78bfa", label: "b₁" },
+    { key: "probe_mae", dim: 2, color: "#fbbf24", label: "b₂" },
+    { key: "probe_mae_mean", color: "#a3e635", label: "Mittel", width: 2 },
+  ];
+  ctx.save();
+  lines.forEach((line) => {
+    const pts = rows.map((row, index) => {
+      const value = line.dim == null ? row[line.key] : row[line.key]?.[line.dim];
+      return value == null || !Number.isFinite(value) ? null : { x: x(index), y: y(value) };
+    }).filter(Boolean);
+    if (!pts.length) return;
+    ctx.beginPath();
+    pts.forEach((point, index) => { if (index === 0) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y); });
+    ctx.strokeStyle = line.color;
+    ctx.lineWidth = line.width || 1.3;
+    ctx.shadowColor = line.color;
+    ctx.shadowBlur = 4;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    pts.forEach((point) => { ctx.fillStyle = line.color; ctx.beginPath(); ctx.arc(point.x, point.y, 1.7, 0, Math.PI * 2); ctx.fill(); });
+  });
+  if ($("#landscape-show-knn")?.checked) {
+    const pts = rows.map((row, index) => row.knn_mae == null ? null : { x: x(index), y: y(row.knn_mae) }).filter(Boolean);
+    if (pts.length) {
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      pts.forEach((point, index) => { if (index === 0) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y); });
+      ctx.strokeStyle = "#94a3b8";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+  const bestIndex = Math.max(0, rows.findIndex((row) => row.id === data.best_layer_id));
+  const bestX = x(bestIndex);
+  ctx.setLineDash([2, 3]);
+  ctx.strokeStyle = "rgba(163,230,53,.55)";
+  ctx.beginPath(); ctx.moveTo(bestX, top); ctx.lineTo(bestX, h - bottom); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#a3e635";
+  ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("beste", Math.min(w - right - 22, bestX + 4), top + 9);
+  ctx.restore();
+  state.analysis.probeScreen = rows.map((row, index) => ({ x: x(index), row }));
+  ctx.fillStyle = "rgba(148,163,184,.55)";
+  ctx.font = "8px ui-monospace, monospace";
+  rows.forEach((row, index) => {
+    if (index % Math.max(1, Math.ceil(rows.length / 8)) !== 0 && index !== rows.length - 1) return;
+    const label = row.label.replace(/Head /, "H").replace(/Encoder /, "E").replace(/ · (pre|post)/, "");
+    ctx.save();
+    ctx.translate(x(index), h - 16);
+    ctx.rotate(-0.35);
+    ctx.textAlign = "center";
+    ctx.fillText(label.slice(0, 14), 0, 0);
+    ctx.restore();
+  });
+}
+
+function renderAnalysisTDA(data) {
+  if (state.analysis.tdaView === "diagram") renderAnalysisDiagram(data);
+  else renderAnalysisBarcode(data);
+}
+
+function renderAnalysisDiagram(data) {
+  const canvas = $("#analysis-barcode");
+  if (!canvas) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const tda = data.tda || {};
+  if (!tda.available || !tda.intervals?.length) {
+    ctx.fillStyle = "rgba(148,163,184,.65)";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.fillText(tda.reason || "keine Intervalle", 12, h / 2);
+    return;
+  }
+  const maxDeath = Math.max(Number(tda.max_death) || 0, Number(tda.epsilon) || 0, 0.001) * 1.08;
+  const padL = 30, padR = 12, padT = 10, padB = 20;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const px = (value) => padL + (Math.min(value, maxDeath) / maxDeath) * plotW;
+  const py = (value) => h - padB - (Math.min(value == null ? maxDeath : value, maxDeath) / maxDeath) * plotH;
+  ctx.strokeStyle = "rgba(148,163,184,.12)";
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, h - padB); ctx.lineTo(w - padR, h - padB); ctx.stroke();
+  ctx.strokeStyle = "rgba(148,163,184,.22)";
+  ctx.setLineDash([2, 2]);
+  ctx.beginPath(); ctx.moveTo(px(0), py(0)); ctx.lineTo(px(maxDeath), py(maxDeath)); ctx.stroke();
+  ctx.setLineDash([]);
+  const epsX = px(Number(tda.epsilon) || 0);
+  ctx.strokeStyle = "rgba(251,191,36,.55)";
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(epsX, padT); ctx.lineTo(epsX, h - padB); ctx.stroke();
+  ctx.setLineDash([]);
+  const colors = ["#22d3ee", "#f472b6", "#a3e635"];
+  tda.intervals.forEach((interval) => {
+    const x0 = px(interval.birth);
+    const y0 = py(interval.death);
+    ctx.fillStyle = colors[interval.dim] || "#94a3b8";
+    ctx.globalAlpha = interval.death == null ? 0.9 : 0.78;
+    ctx.beginPath(); ctx.arc(x0, y0, interval.dim === 0 ? 2 : 2.6, 0, Math.PI * 2); ctx.fill();
+    if (interval.death == null) {
+      ctx.strokeStyle = colors[interval.dim] || "#94a3b8";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(x0, y0, 4.2, 0, Math.PI * 2); ctx.stroke();
+    }
+  });
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "rgba(148,163,184,.6)";
+  ctx.font = "8px ui-monospace, monospace";
+  ctx.fillText("birth →", w - padR - 42, h - 6);
+  ctx.save(); ctx.translate(9, padT + 42); ctx.rotate(-Math.PI / 2); ctx.fillText("death →", 0, 0); ctx.restore();
+  ctx.fillStyle = "rgba(251,191,36,.7)";
+  ctx.fillText(`ε ${Number(tda.epsilon || 0).toFixed(3)}`, Math.min(w - padR - 44, epsX + 4), padT + 9);
+}
+
+function renderErrorExplorer() {
+  const list = $("#analysis-error-list");
+  const label = $("#error-filter-label");
+  if (!list) return;
+  const diag = datasetDiagnostics();
+  $$("#error-modes button").forEach((button) => button.classList.toggle("active", button.dataset.mode === state.analysis.errorMode));
+  if (!diag.rows.length) {
+    if (label) label.textContent = "Noch keine Vorhersagen – Training starten.";
+    list.innerHTML = `<div class="empty-small">Der Fehler-Explorer füllt sich, sobald der Buffer Vorhersagen hat.</div>`;
+    return;
+  }
+  let rows = [...diag.rows];
+  const filter = state.analysis.errorFilter;
+  if (filter) {
+    rows = rows.filter((row) => Math.round(row.target[filter.dim]) === filter.trueValue && Math.round(row.pred[filter.dim]) === filter.predValue);
+  } else if (state.analysis.errorMode === "errors") {
+    rows = rows.filter((row) => !row.exact);
+  } else if (state.analysis.errorMode === "correct") {
+    rows = rows.filter((row) => row.exact);
+  }
+  rows.sort((a, b) => b.err - a.err || a.slot - b.slot);
+  if (label) {
+    label.textContent = filter
+      ? `Zellenfilter · b${filter.dim}: wahr ${filter.trueValue} → vorhergesagt ${filter.predValue} · ${rows.length} Beispiel(e)`
+      : `${state.analysis.errorMode === "correct" ? "Richtige" : state.analysis.errorMode === "all" ? "Alle" : "Top-Fehler"} · ${rows.length}/${diag.rows.length} · ${diag.correct.length} exakt`;
+  }
+  const shown = rows.slice(0, 12);
+  if (!shown.length) {
+    list.innerHTML = `<div class="empty-small">${filter ? "Keine Beispiele in dieser Confusion-Zelle." : state.analysis.errorMode === "errors" ? "Keine gerundeten Fehler – das Netz passt im Buffer." : "Keine Beispiele."}</div>`;
+    return;
+  }
+  list.innerHTML = shown.map((row) => {
+    const target = row.target.join(",");
+    const pred = row.pred.join(",");
+    const badge = row.exact ? "ok" : row.err <= 1 ? "near" : "bad";
+    return `<button class="error-card" type="button" data-error-slot="${row.slot}">
+      <canvas data-error-slot="${row.slot}" aria-hidden="true"></canvas>
+      <span class="error-card-body"><b>#${row.slot + 1} · ${esc(compositionSummary(row.item.composition) || "leer")}</b><span>Ziel [${target}] → Netz [${pred}]</span><small>Δ ${row.err}${row.item.active ? " · im aktiven Batch" : ""}</small></span>
+      <i class="error-badge ${badge}">${row.exact ? "ok" : `Δ${row.err}`}</i>
+    </button>`;
+  }).join("");
+  $$("#analysis-error-list canvas").forEach((canvas) => {
+    const slot = toInt(canvas.dataset.errorSlot, -1);
+    const item = diag.dataset[slot];
+    if (item) drawMiniSample(canvas, item);
+  });
+}
+
+function bindAnalysisCockpit() {
+  const sections = ["analysis-overview", "analysis-landscape", "analysis-focus", "analysis-errors", "analysis-mechanics"];
+  let spyFrame = 0;
+  const spy = () => {
+    spyFrame = 0;
+    if (state.activeTab !== "analysis") return;
+    let active = sections[0];
+    for (const id of sections) {
+      const el = document.getElementById(id);
+      if (el && el.getBoundingClientRect().top <= 180) active = id;
+    }
+    $$("#analysis-subnav button").forEach((button) => button.classList.toggle("active", button.dataset.scroll === active));
+  };
+  window.addEventListener("scroll", () => {
+    if (spyFrame) return;
+    spyFrame = requestAnimationFrame(spy);
+  }, { passive: true });
+  $("#analysis-help")?.addEventListener("click", () => $("#analysis-help-panel")?.classList.toggle("hidden"));
+  $("#analysis-help-close")?.addEventListener("click", () => $("#analysis-help-panel")?.classList.add("hidden"));
+  $("#analysis-subnav")?.addEventListener("click", (ev) => {
+    const button = ev.target.closest("button[data-scroll]");
+    if (button) scrollAnalysisSection(button.dataset.scroll);
+  });
+  $("#tab-analysis")?.addEventListener("click", (ev) => {
+    const scrollButton = ev.target.closest("[data-scroll]");
+    if (scrollButton && !ev.target.closest("#analysis-subnav")) {
+      scrollAnalysisSection(scrollButton.dataset.scroll);
+      return;
+    }
+    const action = ev.target.closest("[data-overview-action]");
+    if (action) {
+      const kind = action.dataset.overviewAction;
+      if (kind === "train") activateTab("train");
+      else if (kind === "best-layer") bestAnalysisLayer();
+      else if (kind === "errors") scrollAnalysisSection("analysis-errors");
+      else if (kind === "mechanism") refreshMechanism();
+      return;
+    }
+    const layer = ev.target.closest("[data-focus-layer]");
+    if (layer) {
+      focusAnalysisLayer(layer.dataset.focusLayer);
+      return;
+    }
+    const errorCard = ev.target.closest("[data-error-slot]");
+    if (errorCard) {
+      const slot = toInt(errorCard.dataset.errorSlot, 0);
+      state.analysis.sample = slot;
+      state.analysis.source = "examples";
+      state.analysis.layer = null;
+      state.analysis.epsilon = null;
+      populateAnalysisSamples();
+      refreshAnalysis(true);
+      scrollAnalysisSection("analysis-focus");
+    }
+  });
+  $("#mechanism-probe-curve")?.addEventListener("click", (ev) => {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const points = state.analysis.probeScreen || [];
+    if (!points.length) return;
+    const nearest = points.reduce((best, item) => Math.abs(item.x - x) < Math.abs(best.x - x) ? item : best, points[0]);
+    focusAnalysisLayer(nearest.row.id, { scroll: false });
+  });
+  $("#landscape-show-knn")?.addEventListener("change", () => renderLandscape(state.mechanism));
+  const quality = $("#mechanism-quality");
+  if (quality) {
+    quality.value = state.mechanismQuality;
+    quality.addEventListener("change", () => {
+      state.mechanismQuality = quality.value;
+      localStorage.setItem("topolab-mechanism-quality", state.mechanismQuality);
+      refreshMechanism(true, state.mechanismQuality === "auto" ? "auto" : state.mechanismQuality);
+    });
+  }
+  $("#error-modes")?.addEventListener("click", (ev) => {
+    const button = ev.target.closest("button[data-mode]");
+    if (!button) return;
+    state.analysis.errorMode = button.dataset.mode;
+    state.analysis.errorFilter = null;
+    renderErrorExplorer();
+  });
+  $("#error-clear")?.addEventListener("click", () => {
+    state.analysis.errorFilter = null;
+    renderErrorExplorer();
+  });
+  $("#analysis-layer-prev")?.addEventListener("click", () => stepAnalysisLayer(-1));
+  $("#analysis-layer-next")?.addEventListener("click", () => stepAnalysisLayer(1));
+  $("#analysis-best-layer")?.addEventListener("click", bestAnalysisLayer);
+  $("#tda-views")?.addEventListener("click", (ev) => {
+    const button = ev.target.closest("button[data-view]");
+    if (!button) return;
+    state.analysis.tdaView = button.dataset.view;
+    $$("#tda-views button").forEach((item) => item.classList.toggle("active", item === button));
+    if (state.analysis.data) renderAnalysisTDA(state.analysis.data);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (state.activeTab !== "analysis" || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const tag = ev.target?.tagName?.toLowerCase();
+    if (tag === "input" || tag === "select" || tag === "textarea" || ev.target?.isContentEditable) return;
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+      ev.preventDefault();
+      if (ev.shiftKey) { stepAnalysisLayer(ev.key === "ArrowLeft" ? -1 : 1); return; }
+      const count = state.snapshot?.dataset?.length || 0;
+      if (!count) return;
+      state.analysis.sample = (state.analysis.sample + (ev.key === "ArrowLeft" ? -1 : 1) + count) % count;
+      populateAnalysisSamples();
+      refreshAnalysis(true);
+    } else if (ev.key.toLowerCase() === "b") {
+      ev.preventDefault(); bestAnalysisLayer();
+    } else if (ev.key.toLowerCase() === "r") {
+      ev.preventDefault(); refreshAnalysis(true);
+    } else if (ev.key.toLowerCase() === "c") {
+      ev.preventDefault();
+      const modes = ["structure", "b1", "b2", "error", "saliency", "complexity", "layer"];
+      const next = modes[(modes.indexOf(state.analysis.colorMode) + 1) % modes.length];
+      $("#analysis-color-mode").value = next;
+      $("#analysis-color-mode").dispatchEvent(new Event("change"));
+    } else if (ev.key.toLowerCase() === "t") {
+      ev.preventDefault();
+      state.analysis.tdaView = state.analysis.tdaView === "diagram" ? "barcode" : "diagram";
+      $$("#tda-views button").forEach((button) => button.classList.toggle("active", button.dataset.view === state.analysis.tdaView));
+      if (state.analysis.data) renderAnalysisTDA(state.analysis.data);
+    } else if (ev.key === "?") {
+      ev.preventDefault();
+      toast("←/→ Beispiel · Shift+←/→ Layer · B beste Schicht · R neu messen · C Farbe · T Barcode/Diagramm");
+    }
+  });
+}
+
+
+function analysisPointInfo(data, idx) {
+  if (!data) return null;
+  if (data.source === "points") {
+    const label = (data.input_labels || [])[idx] || 0;
+    const instance = (data.sample?.composition || [])[label];
+    const importance = data.saliency?.importance?.[idx];
+    return {
+      color: instance ? typeColor(instance.kind) : PALETTE[label % PALETTE.length],
+      title: `Punkt ${idx + 1}${instance ? ` · ${typeLabel(instance.kind)}` : ""}`,
+      lines: [
+        instance ? `Instanz #${label + 1} · ${instance.short || instance.kind}` : `Instanz #${label + 1}`,
+        importance == null ? "keine Saliency" : `∂ŷ/∂x = ${Number(importance).toFixed(4)}`,
+      ],
+    };
+  }
+  const target = (data.example_targets || [])[idx] || [];
+  const pred = (data.example_preds || [])[idx] || null;
+  const composition = (data.example_compositions || [])[idx]
+    || state.snapshot?.dataset?.[idx]?.composition
+    || [];
+  const diffs = target.map((value, dim) => pred ? Math.abs(Math.round(value) - Math.round(pred[dim] || 0)) : null);
+  const err = diffs.every((value) => value == null) ? null : diffs.reduce((sum, value) => sum + (value || 0), 0);
+  return {
+    color: composition.length ? structureColor(composition) : "#94a3b8",
+    title: `Beispiel #${idx + 1} · ${compositionSummary(composition) || "leer"}`,
+    lines: [
+      `Ziel [${target.map((value) => Math.round(value)).join(", ")}]`,
+      pred ? `Netz [${pred.map((value) => Math.round(value)).join(", ")}]` : "keine Vorhersage",
+      err == null ? "" : err === 0 ? "exakt richtig" : `Δ ${err} · klick öffnet Beispiel`,
+    ].filter(Boolean),
+  };
+}
+
+function showAnalysisHover(canvas, data, event) {
+  const tip = $("#analysis-hover");
+  if (!tip) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const points = state.analysis.pcaScreen || [];
+  let nearest = null;
+  let best = 18;
+  for (const point of points) {
+    const dist = Math.hypot(point.x - x, point.y - y);
+    if (dist < best) { best = dist; nearest = point; }
+  }
+  if (!nearest) { tip.classList.add("hidden"); return; }
+  const info = analysisPointInfo(data, nearest.idx);
+  if (!info) { tip.classList.add("hidden"); return; }
+  tip.innerHTML = `<b style="color:${info.color}">${esc(info.title)}</b>${info.lines.map((line) => `<span>${esc(line)}</span>`).join("")}`;
+  const wrap = canvas.closest(".lab-canvas-wrap");
+  const wrapRect = wrap ? wrap.getBoundingClientRect() : rect;
+  const left = clamp(event.clientX - wrapRect.left + 14, 8, Math.max(8, wrapRect.width - 236));
+  const top = clamp(event.clientY - wrapRect.top + 12, 8, Math.max(8, wrapRect.height - 90));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  tip.classList.remove("hidden");
+}
+
+function bindAnalysisHover() {
+  const canvas = $("#analysis-pca");
+  if (!canvas) return;
+  let down = null;
+  canvas.addEventListener("pointermove", (event) => {
+    if (!state.analysis.data) return;
+    showAnalysisHover(canvas, state.analysis.data, event);
+  });
+  canvas.addEventListener("pointerleave", () => $("#analysis-hover")?.classList.add("hidden"));
+  canvas.addEventListener("pointerdown", (event) => {
+    down = { x: event.clientX, y: event.clientY };
+  });
+  canvas.addEventListener("pointerup", (event) => {
+    if (!down) return;
+    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+    down = null;
+    const data = state.analysis.data;
+    if (moved > 5 || !data || data.source !== "examples") return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    let nearest = null;
+    let best = 18;
+    for (const point of state.analysis.pcaScreen || []) {
+      const dist = Math.hypot(point.x - x, point.y - y);
+      if (dist < best) { best = dist; nearest = point; }
+    }
+    if (!nearest) return;
+    state.analysis.sample = nearest.idx;
+    populateAnalysisSamples();
+    refreshAnalysis(true);
+  });
+}
+
 function bindAnalysisControls() {
+  bindAnalysisCockpit();
+  bindAnalysisHover();
   bindOrbitCanvas($("#analysis-pca"), state.analysis.orbit);
   bindOrbitCanvas($("#analysis-saliency"), state.analysis.saliencyOrbit);
   $("#analysis-source").addEventListener("change", () => {
@@ -1406,6 +2367,20 @@ function bindAnalysisControls() {
     state.analysis.layer = null;
     state.analysis.epsilon = null;
     refreshAnalysis(true);
+  });
+  $("#analysis-color-mode").value = state.analysis.colorMode;
+  renderAnalysisColorLegend(state.analysis.data, "analysis");
+  $("#analysis-color-mode").addEventListener("change", () => {
+    state.analysis.colorMode = $("#analysis-color-mode").value;
+    localStorage.setItem("topolab-color-mode", state.analysis.colorMode);
+    renderAnalysisColorLegend(state.analysis.data, "analysis");
+    if (state.analysis.data) {
+      renderAnalysisPCA(state.analysis.data);
+      renderAnalysisColorLegend(state.analysis.data, "analysis");
+    }
+    if (state.mechanism) {
+      renderMechanismJourney(state.mechanism);
+    }
   });
   $("#analysis-layer").addEventListener("change", () => {
     state.analysis.layer = $("#analysis-layer").value;
@@ -1434,6 +2409,8 @@ function bindAnalysisControls() {
     if (state.analysis.auto) refreshAnalysis(true);
   });
   $("#analysis-refresh").addEventListener("click", () => refreshAnalysis(true));
+  $("#analysis-spin")?.addEventListener("change", () => { state.analysis.pca3dDirty = true; });
+  $("#saliency-spin")?.addEventListener("change", () => { state.analysis.saliencyDirty = true; });
   $("#analysis-axes").addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-axes]");
     if (!btn) return;
@@ -1449,6 +2426,14 @@ function bindAnalysisControls() {
     link.href = url; link.download = "topolab-analysis.json";
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
+  });
+  $("#analysis-export-png")?.addEventListener("click", () => {
+    const canvas = $("#analysis-pca");
+    if (!canvas || !state.analysis.data) { toast("Noch keine Projektion", true); return; }
+    const link = document.createElement("a");
+    link.href = canvas.toDataURL("image/png");
+    link.download = `topolab-${state.analysis.data.layer_id || "layer"}-${state.analysis.colorMode}.png`;
+    document.body.appendChild(link); link.click(); link.remove();
   });
 }
 
@@ -1702,6 +2687,19 @@ function readLayerEditor() {
     .slice(0, 8);
 }
 
+function readLayerActivations() {
+  const fallback = $("#activation")?.value || "relu";
+  return $$("#layer-editor .layer-act")
+    .map((select) => select.value || fallback)
+    .slice(0, 8);
+}
+
+function layerActivationOptions(selected) {
+  return Object.entries(ACT_LABELS).map(([value, label]) =>
+    `<option value="${value}"${value === selected ? " selected" : ""}>${esc(label)}</option>`
+  ).join("");
+}
+
 function estimateLayerParams(widths) {
   const inputDim = layerEditorInputDim();
   let total = 0;
@@ -1732,7 +2730,7 @@ function updateLayerEditorMeta() {
   if (hidden) hidden.value = widths.join(", ");
 }
 
-function renderLayerEditor(widths) {
+function renderLayerEditor(widths, activations = null) {
   const editor = $("#layer-editor");
   if (!editor) return;
   const values = (widths || []).map((w) => clamp(toInt(w, 128), 8, 2048)).slice(0, 8);
@@ -1741,18 +2739,24 @@ function renderLayerEditor(widths) {
     updateLayerEditorMeta();
     return;
   }
+  const globalAct = $("#activation")?.value || "relu";
+  const acts = (activations || []).slice(0, values.length);
+  while (acts.length < values.length) acts.push(globalAct);
   const inputDim = layerEditorInputDim();
   editor.innerHTML = values.map((width, index) => {
     const layerInput = index === 0 ? inputDim : values[index - 1];
     const pct = Math.max(4, Math.min(100, (Math.log(width / 8) / Math.log(2048 / 8)) * 100));
+    const act = ACT_LABELS[acts[index]] ? acts[index] : globalAct;
     return `<div class="layer-card" data-layer-index="${index}">
-      <div class="layer-card-head"><strong>Layer ${index + 1}</strong><small>${fmtInt(layerInput)} → ${fmtInt(width)}</small><button class="layer-del" type="button" title="Layer entfernen">×</button></div>
+      <div class="layer-card-head"><strong>Layer ${index + 1}</strong><small>${fmtInt(layerInput)} → ${fmtInt(width)}</small>
+        <div class="layer-card-actions"><button class="layer-copy" type="button" title="Layer kopieren und danach einfügen">+</button><button class="layer-del" type="button" title="Layer entfernen" ${values.length <= 1 ? "disabled" : ""}>−</button></div>
+      </div>
       <div class="layer-width-row">
         <input class="layer-range" type="range" min="8" max="2048" step="8" value="${width}" />
         <input class="layer-number" type="number" min="8" max="2048" step="8" value="${width}" />
       </div>
       <div class="layer-bar"><i style="width:${pct}%"></i></div>
-      <div class="layer-card-foot">${fmtInt(width)} Neuronen</div>
+      <div class="layer-card-foot"><span>${fmtInt(width)} Neuronen</span><label class="layer-act-row"><span>σ</span><select class="layer-act">${layerActivationOptions(act)}</select></label></div>
     </div>`;
   }).join("");
   updateLayerEditorMeta();
@@ -1776,8 +2780,10 @@ function bindLayerEditor() {
   $("#btn-add-layer")?.addEventListener("click", () => {
     const widths = readLayerEditor();
     if (widths.length >= 8) return;
+    const acts = readLayerActivations();
     widths.push(128);
-    renderLayerEditor(widths);
+    acts.push($("#activation")?.value || "relu");
+    renderLayerEditor(widths, acts);
     setArchMode("manual");
     pushConfig();
   });
@@ -1790,23 +2796,36 @@ function bindLayerEditor() {
     }
   });
   $("#layer-editor")?.addEventListener("change", (ev) => {
-    if (ev.target.matches(".layer-range, .layer-number")) pushConfigSoon.flush();
+    if (ev.target.matches(".layer-range, .layer-number, .layer-act")) {
+      if (ev.target.matches(".layer-act")) updateLayerEditorMeta();
+      pushConfigSoon.flush();
+    }
   });
   $("#layer-editor")?.addEventListener("click", (ev) => {
+    const copy = ev.target.closest(".layer-copy");
     const del = ev.target.closest(".layer-del");
-    if (!del) return;
-    const card = del.closest(".layer-card");
+    if (!copy && !del) return;
+    const card = (copy || del).closest(".layer-card");
     const index = toInt(card?.dataset.layerIndex, 0);
     const widths = readLayerEditor();
-    widths.splice(index, 1);
-    renderLayerEditor(widths);
+    const acts = readLayerActivations();
+    if (copy) {
+      if (widths.length >= 8) return;
+      widths.splice(index + 1, 0, widths[index]);
+      acts.splice(index + 1, 0, acts[index]);
+    } else {
+      if (widths.length <= 1) return;
+      widths.splice(index, 1);
+      acts.splice(index, 1);
+    }
+    renderLayerEditor(widths, acts);
     pushConfig();
   });
   $("#arch-presets")?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-arch]");
     if (!btn) return;
     const widths = btn.dataset.arch.split(",").map((v) => toInt(v, 128));
-    renderLayerEditor(widths);
+    renderLayerEditor(widths, widths.map(() => $("#activation")?.value || "relu"));
     setArchMode("manual");
     pushConfig();
   });
@@ -1814,8 +2833,8 @@ function bindLayerEditor() {
   ["encoder", "encoder-width", "n-points"].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
-    el.addEventListener("input", () => renderLayerEditor(readLayerEditor()));
-    el.addEventListener("change", () => renderLayerEditor(readLayerEditor()));
+    el.addEventListener("input", () => renderLayerEditor(readLayerEditor(), readLayerActivations()));
+    el.addEventListener("change", () => renderLayerEditor(readLayerEditor(), readLayerActivations()));
   });
 }
 
@@ -1952,6 +2971,18 @@ function bindControls() {
   bindSlider("#stretch", "#stretch-val", true);
   bindSlider("#noise", "#noise-val", true);
   bindSlider("#new-ratio", "#new-ratio-val", true);
+  $("#refresh-rate").addEventListener("input", () => pushConfigSoon());
+  $("#refresh-rate").addEventListener("change", () => pushConfigSoon.flush());
+  $("#start-buffer-max").addEventListener("change", () => {
+    $("#dataset-size").value = $("#start-buffer-max").value;
+    pushConfig();
+  });
+  $("#start-new-ratio").addEventListener("change", () => {
+    const percent = clamp(toFloat($("#start-new-ratio").value, 20), 0, 100);
+    $("#new-ratio").value = percent / 100;
+    $("#new-ratio-val").textContent = `${Math.round(percent)}%`;
+    pushConfig();
+  });
 
   $("#val-augment").addEventListener("change", () => pushConfig());
 
@@ -2231,11 +3262,15 @@ function applySnapshot(snapshot, opts = {}) {
   if (state.activeTab === "analysis") {
     populateAnalysisSamples();
     renderConfusion($("#confusion-grid"), snapshot.confusion);
-    if (state.analysis.auto && !snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
-      refreshAnalysis(false);
-    }
-    if (snapshot.running && !snapshot.starting && (snapshot.dataset?.length || 0) > 0) {
-      scheduleMechanismRefresh(false);
+    if ((snapshot.dataset?.length || 0) > 0) {
+      if (state.analysis.auto && !snapshot.starting) refreshAnalysis(false);
+      if (snapshot.running && !snapshot.starting) scheduleMechanismRefresh(false);
+    } else {
+      state.analysis.data = null;
+      state.analysis.catalog = null;
+      setAnalysisStatus("Trainingsbuffer leer");
+      renderAnalysisOverview();
+      renderErrorExplorer();
     }
   }
 }
@@ -2506,10 +3541,11 @@ function renderDataset(batch, snapshot) {
   const truncated = !!snapshot?.dataset_truncated;
   const bufferMax = snapshot?.dataset_size ?? state.config?.data?.dataset_size ?? "–";
   const newRatio = snapshot?.new_ratio ?? state.config?.data?.new_ratio ?? 0.2;
+  const refreshRate = snapshot?.refresh_rate ?? state.config?.data?.refresh_rate ?? 0.01;
   const batchSize = state.config?.train?.batch_size ?? "–";
   const activeCount = Array.isArray(snapshot?.dataset_active) ? snapshot.dataset_active.length : 0;
   const shown = batch.length;
-  let info = `Buffer ${total}/${bufferMax} · Batch ${activeCount}/${batchSize} · ${Math.round(newRatio * 100)}% neu`;
+  let info = `Buffer ${total}/${bufferMax} · Batch ${activeCount}/${batchSize} · ${Math.round(newRatio * 100)}% neu · ${Math.round(refreshRate * 100)}% Refresh`;
   if (truncated) info += ` · ${shown} gezeigt`;
   $("#batch-info").textContent = info;
   $("#batch-hint").textContent = truncated
@@ -3286,12 +4322,19 @@ function loop(now) {
   }
   if (state.activeTab === "analysis" && state.analysis.data) {
     if (state.analysis.axes === "3d") {
-      if ($("#analysis-spin")?.checked) state.analysis.orbit.yaw += 0.006;
-      drawAnalysisPCA3D(state.analysis.data);
+      const spin = $("#analysis-spin")?.checked;
+      if (spin) state.analysis.orbit.yaw += 0.006;
+      if (spin || state.analysis.pca3dDirty) {
+        drawAnalysisPCA3D(state.analysis.data);
+        state.analysis.pca3dDirty = false;
+      }
     }
     const spin = $("#saliency-spin")?.checked;
     if (spin) state.analysis.saliencyOrbit.yaw += 0.006;
-    renderAnalysisSaliency(state.analysis.data);
+    if (spin || state.analysis.saliencyDirty) {
+      renderAnalysisSaliency(state.analysis.data);
+      state.analysis.saliencyDirty = false;
+    }
   }
 }
 

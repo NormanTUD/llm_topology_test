@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from .config import ACTIVATIONS
+
 try:  # pragma: no cover - platform dependent
     import torch
     from torch import nn as _torch_nn
@@ -54,11 +56,23 @@ def sample_architecture(
         widths = [2 * encoder_width, *hidden, int(output_dim)]
     else:
         widths = [int(input_dim), *hidden, int(output_dim)]
+    global_activation = str(getattr(net_cfg, "activation", "relu"))
+    raw_acts = [str(a) for a in getattr(net_cfg, "layer_activations", [])]
+    raw_acts = [a for a in raw_acts if a in ACTIVATIONS]
+    if mode == "flatten" and getattr(net_cfg, "arch_mode", "range") == "range":
+        layer_acts = [global_activation] * len(hidden)
+    else:
+        layer_acts = raw_acts[: len(hidden)]
+        while len(layer_acts) < len(hidden):
+            layer_acts.append(global_activation)
     return {
         "mode": mode,
         "widths": [int(w) for w in widths],
         "encoder_width": encoder_width,
         "n_points": n_points,
+        "activation": global_activation,
+        "encoder_activation": global_activation,
+        "activations": [*layer_acts, global_activation],
     }
 
 
@@ -194,10 +208,14 @@ class _NumpyBase:
 
 
 class NumpyFlat(_NumpyBase):
-    def __init__(self, widths: list[int], activation: str, seed: int):
+    def __init__(self, widths: list[int], activation: str, seed: int, activations: list[str] | None = None):
         super().__init__(activation)
         self.mode = "flatten"
         self.widths = [int(w) for w in widths]
+        n_layers = len(self.widths) - 1
+        self.activations = (activations or [activation] * n_layers)[:n_layers]
+        while len(self.activations) < n_layers:
+            self.activations.append(activation)
         self.n_points = -1
         self.encoder_width = 0
         rng = np.random.default_rng(seed)
@@ -223,7 +241,7 @@ class NumpyFlat(_NumpyBase):
             b = self.params[idx * 2 + 1]
             z = a @ w + b
             pres.append(z)
-            a = z if idx == n_layers - 1 else _act(self.activation, z)
+            a = z if idx == n_layers - 1 else _act(self.activations[idx], z)
             acts.append(a)
         return a, pres, acts
 
@@ -263,18 +281,23 @@ class NumpyFlat(_NumpyBase):
             grads[idx * 2] = dW.astype(np.float32)
             grads[idx * 2 + 1] = db.astype(np.float32)
             if idx > 0:
-                dZ = (dZ @ w.T) * _act_grad(self.activation, pres[idx - 1])
+                dZ = (dZ @ w.T) * _act_grad(self.activations[idx - 1], pres[idx - 1])
         self._apply(grads, grad_clip)
         return loss
 
 
 class NumpyDeepSets(_NumpyBase):
-    def __init__(self, widths: list[int], activation: str, seed: int, encoder_width: int, n_points: int):
+    def __init__(self, widths: list[int], activation: str, seed: int, encoder_width: int, n_points: int, activations: list[str] | None = None, encoder_activation: str | None = None):
         super().__init__(activation)
         self.mode = "deepsets"
         self.widths = [int(w) for w in widths]
         self.encoder_width = int(encoder_width)
         self.n_points = int(n_points)
+        self.encoder_activation = encoder_activation or activation
+        n_head = len(self.widths) - 1
+        self.head_activations = (activations or [activation] * n_head)[:n_head]
+        while len(self.head_activations) < n_head:
+            self.head_activations.append(activation)
         rng = np.random.default_rng(seed)
         scale_kind = 2.0 if activation in ("relu", "leaky_relu", "gelu", "silu") else 1.0
 
@@ -303,9 +326,9 @@ class NumpyDeepSets(_NumpyBase):
                 )
             x = x.reshape(-1, self.n_points, 3)
         z1 = x @ self.w1 + self.b1
-        h1 = _act(self.activation, z1)
+        h1 = _act(self.encoder_activation, z1)
         z2 = h1 @ self.w2 + self.b2
-        h2 = _act(self.activation, z2)
+        h2 = _act(self.encoder_activation, z2)
         mean = h2.mean(axis=1)
         maxv = h2.max(axis=1)
         argmax = h2.argmax(axis=1)
@@ -317,7 +340,7 @@ class NumpyDeepSets(_NumpyBase):
         for idx, (w, b) in enumerate(self.head):
             z = a @ w + b
             pres.append(z)
-            a = z if idx == n_head - 1 else _act(self.activation, z)
+            a = z if idx == n_head - 1 else _act(self.head_activations[idx], z)
             acts.append(a)
         return a, (x, z1, h1, z2, h2, argmax, pooled, acts, pres)
 
@@ -356,7 +379,7 @@ class NumpyDeepSets(_NumpyBase):
             db = dZ.sum(axis=0)
             head_grads.append((dW.astype(np.float32), db.astype(np.float32)))
             if idx > 0:
-                dZ = (dZ @ w.T) * _act_grad(self.activation, pres[idx - 1])
+                dZ = (dZ @ w.T) * _act_grad(self.head_activations[idx - 1], pres[idx - 1])
         head_grads.reverse()
 
         d_pool = dZ @ self.head[0][0].T
@@ -368,10 +391,10 @@ class NumpyDeepSets(_NumpyBase):
         bi_idx = np.arange(batch)[:, None]
         feat_idx = np.arange(enc)[None, :]
         dh2[bi_idx, argmax, feat_idx] += d_max
-        dZ2 = dh2 * _act_grad(self.activation, z2)
+        dZ2 = dh2 * _act_grad(self.encoder_activation, z2)
         dW2 = h1.reshape(-1, enc).T @ dZ2.reshape(-1, enc)
         db2 = dZ2.sum(axis=(0, 1))
-        dZ1 = (dZ2 @ self.w2.T) * _act_grad(self.activation, z1)
+        dZ1 = (dZ2 @ self.w2.T) * _act_grad(self.encoder_activation, z1)
         dW1 = x0.reshape(-1, 3).T @ dZ1.reshape(-1, enc)
         db1 = dZ1.sum(axis=(0, 1))
         grads = [dW1.astype(np.float32), db1.astype(np.float32),
@@ -403,9 +426,12 @@ if TORCH_AVAILABLE:  # pragma: no branch
         return torch.relu(x)
 
     class _TorchFlat(_torch_nn.Module):
-        def __init__(self, widths: list[int], activation: str):
+        def __init__(self, widths: list[int], activation: str, activations: list[str] | None = None):
             super().__init__()
-            self.activation = activation
+            n_layers = len(widths) - 1
+            self.activations = (activations or [activation] * n_layers)[:n_layers]
+            while len(self.activations) < n_layers:
+                self.activations.append(activation)
             self.layers = _torch_nn.ModuleList(
                 [_torch_nn.Linear(widths[i], widths[i + 1]) for i in range(len(widths) - 1)]
             )
@@ -415,13 +441,17 @@ if TORCH_AVAILABLE:  # pragma: no branch
             for idx, layer in enumerate(self.layers):
                 x = layer(x)
                 if idx != last:
-                    x = _torch_act(x, self.activation)
+                    x = _torch_act(x, self.activations[idx])
             return x
 
     class _TorchDeepSets(_torch_nn.Module):
-        def __init__(self, widths: list[int], activation: str, encoder_width: int):
+        def __init__(self, widths: list[int], activation: str, encoder_width: int, activations: list[str] | None = None, encoder_activation: str | None = None):
             super().__init__()
-            self.activation = activation
+            self.encoder_activation = encoder_activation or activation
+            n_head = len(widths) - 1
+            self.head_activations = (activations or [activation] * n_head)[:n_head]
+            while len(self.head_activations) < n_head:
+                self.head_activations.append(activation)
             self.enc1 = _torch_nn.Linear(3, encoder_width)
             self.enc2 = _torch_nn.Linear(encoder_width, encoder_width)
             self.head = _torch_nn.ModuleList(
@@ -429,14 +459,14 @@ if TORCH_AVAILABLE:  # pragma: no branch
             )
 
         def forward(self, x: "torch.Tensor") -> "torch.Tensor":
-            x = _torch_act(self.enc1(x), self.activation)
-            x = _torch_act(self.enc2(x), self.activation)
+            x = _torch_act(self.enc1(x), self.encoder_activation)
+            x = _torch_act(self.enc2(x), self.encoder_activation)
             pooled = torch.cat([x.mean(dim=1), x.max(dim=1).values], dim=1)
             last = len(self.head) - 1
             for idx, layer in enumerate(self.head):
                 pooled = layer(pooled)
                 if idx != last:
-                    pooled = _torch_act(pooled, self.activation)
+                    pooled = _torch_act(pooled, self.head_activations[idx])
             return pooled
 
     class TorchModel:
@@ -449,10 +479,15 @@ if TORCH_AVAILABLE:  # pragma: no branch
             self.encoder_width = int(arch.get("encoder_width", 0))
             self.n_points = int(arch.get("n_points", 0))
             self.activation = activation
+            acts = arch.get("activations")
+            enc_act = arch.get("encoder_activation", activation)
             if self.mode == "deepsets":
-                self.model = _TorchDeepSets(self.widths, activation, self.encoder_width)
+                self.model = _TorchDeepSets(
+                    self.widths, activation, self.encoder_width,
+                    activations=acts, encoder_activation=enc_act,
+                )
             else:
-                self.model = _TorchFlat(self.widths, activation)
+                self.model = _TorchFlat(self.widths, activation, activations=acts)
             self.optimizer_name = "adam"
             self.lr = 1e-3
             self.weight_decay = 0.0
@@ -547,6 +582,8 @@ if TORCH_AVAILABLE:  # pragma: no branch
 def make_model(arch: dict[str, Any], activation: str, seed: int) -> Any:
     if TORCH_AVAILABLE:
         return TorchModel(arch, activation, seed)
+    acts = arch.get("activations")
+    enc_act = arch.get("encoder_activation", activation)
     if arch["mode"] == "deepsets":
         return NumpyDeepSets(
             arch["widths"],
@@ -554,5 +591,7 @@ def make_model(arch: dict[str, Any], activation: str, seed: int) -> Any:
             seed,
             int(arch["encoder_width"]),
             int(arch["n_points"]),
+            activations=acts,
+            encoder_activation=enc_act,
         )
-    return NumpyFlat(arch["widths"], activation, seed)
+    return NumpyFlat(arch["widths"], activation, seed, activations=acts)

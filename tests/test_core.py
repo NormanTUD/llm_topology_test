@@ -138,16 +138,19 @@ class ModelTests(unittest.TestCase):
             encoder_width=8,
             arch_mode="manual",
             manual_widths=[32, 16],
+            layer_activations=["tanh", "sin"],
         )
         arch = sample_architecture(cfg, 12 * 3, 3, np.random.default_rng(0))
         self.assertEqual(arch["mode"], "deepsets")
         self.assertEqual(arch["widths"], [16, 32, 16, 3])
         self.assertEqual(arch["n_points"], 12)
+        self.assertEqual(arch["activations"][:2], ["tanh", "sin"])
 
         cfg.encoder = "flatten"
         arch = sample_architecture(cfg, 12 * 3, 3, np.random.default_rng(0))
         self.assertEqual(arch["mode"], "flatten")
         self.assertEqual(arch["widths"], [36, 32, 16, 3])
+        self.assertEqual(arch["activations"][:2], ["tanh", "sin"])
 
     def test_flat_and_deepsets_loss_decrease(self):
         rng = np.random.default_rng(3)
@@ -260,6 +263,17 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(mechanism["cka"])
         self.assertTrue(mechanism["best_by_dim"])
         self.assertIn("Output", mechanism["insight"])
+        self.assertGreaterEqual(mechanism["n_layers"], 5)
+        self.assertIn(mechanism["phase"], {"early", "fitting", "solved"})
+        self.assertIn("stage", mechanism["rows"][0])
+        self.assertTrue(any(row["stage"] == "encoder" for row in mechanism["rows"]))
+        self.assertIn("compute_ms", mechanism)
+        cached = session.analyze_mechanism()
+        self.assertTrue(cached["cached"])
+        cached_analysis = session.analyze(
+            sample_index=1, layer_id=None, source="examples", maxdim=1, output_index=1
+        )
+        self.assertTrue(cached_analysis["cached"])
         payload = session._payload("delta")
         self.assertIsNotNone(payload["confusion"])
         self.assertEqual(len(payload["confusion"]["matrices"]), 3)

@@ -82,6 +82,8 @@ class TrainingSession:
         self._perm: np.ndarray | None = None
         self._cursor = 0
         self._epoch = 0
+        self._analysis_cache: dict[tuple, dict[str, Any]] = {}
+        self._mechanism_cache: dict[tuple, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ setup
     def set_emit(self, callback: Callable[[dict[str, Any]], None]) -> None:
@@ -90,6 +92,16 @@ class TrainingSession:
     def shutdown(self) -> None:
         self._stop.set()
         self._wake.set()
+
+    @staticmethod
+    def _cache_put(cache: dict[tuple, dict[str, Any]], key: tuple, value: dict[str, Any], limit: int = 32) -> None:
+        cache[key] = value
+        if len(cache) > limit:
+            cache.pop(next(iter(cache)), None)
+
+    def _clear_analysis_cache(self) -> None:
+        self._analysis_cache.clear()
+        self._mechanism_cache.clear()
 
     def _ensure_thread(self) -> None:
         if self._thread is None or not self._thread.is_alive():
@@ -155,6 +167,9 @@ class TrainingSession:
         if not acquired:
             return {"type": "ack", "status": "paused", "running": False}
         try:
+            # A pause can land between "batch built" and "predictions refreshed".
+            # Refresh once so the analysis page never opens with empty preds.
+            self._refresh_dataset_predictions_locked()
             payload = self._payload("delta")
         finally:
             self._lock.release()
@@ -282,12 +297,15 @@ class TrainingSession:
         model.set_optimizer(cfg.train.optimizer)
         model.set_train_params(cfg.train.lr, cfg.train.weight_decay)
         self.model = model
+        self._clear_analysis_cache()
         self.arch = {
             "mode": arch_spec["mode"],
             "widths": [int(w) for w in arch_spec["widths"]],
             "encoder_width": int(arch_spec["encoder_width"]),
             "n_points": int(arch_spec["n_points"]),
             "activation": cfg.net.activation,
+            "encoder_activation": arch_spec.get("encoder_activation", cfg.net.activation),
+            "activations": arch_spec.get("activations", []),
             "params": int(model.num_params),
             "backend": "PyTorch" if TORCH_AVAILABLE else "NumPy",
         }
@@ -395,7 +413,7 @@ class TrainingSession:
             self._dataset_pred = None
             self._confusion = None
             return
-        display = min(len(self._dataset_samples), 128)
+        display = min(len(self._dataset_samples), 256)
         if display <= 0:
             self._dataset_pred = None
             self._confusion = None
@@ -449,6 +467,16 @@ class TrainingSession:
         else:
             old_indices = []
         old_samples = [self._dataset_samples[idx] for idx in old_indices]
+        # Replay refresh: every time new data is created, randomly replace a
+        # small fraction of the stored examples with fresh ones.
+        if total > 0 and cfg.data.refresh_rate > 0:
+            replace_count = int(np.sum(self._rng.random(total) < cfg.data.refresh_rate))
+            replace_indices = (
+                self._rng.choice(total, size=replace_count, replace=False).astype(int).tolist()
+                if replace_count > 0 else []
+            )
+            for idx in replace_indices:
+                self._dataset_samples[idx] = generate_sample(cfg.data, self._rng, augment=True)
         new_samples = [
             generate_sample(cfg.data, self._rng, augment=True)
             for _ in range(new_target)
@@ -656,8 +684,8 @@ class TrainingSession:
     def _public_dataset(self) -> list[dict[str, Any]]:
         if not self._dataset_samples:
             return []
-        items = self._dataset_samples[:128]
-        per_points = max(40, min(128, 24000 // max(1, len(items))))
+        items = self._dataset_samples[:256]
+        per_points = max(32, min(64, 18000 // max(1, len(items))))
         active = set(self._dataset_active)
         out: list[dict[str, Any]] = []
         for idx, sample in enumerate(items):
@@ -683,6 +711,7 @@ class TrainingSession:
         maxdim: int = 1,
         output_index: int = 0,
     ) -> dict[str, Any]:
+        started = time.perf_counter()
         with self._lock:
             if self.model is None:
                 raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
@@ -690,13 +719,23 @@ class TrainingSession:
                 raise ValueError(
                     "Noch keine Beispiele im Replay-Buffer – bitte Training starten."
                 )
+            cache_key = (
+                id(self.model), int(self.step), int(self._dataset_rev),
+                int(self._config_rev), None if self._dataset_pred is None else id(self._dataset_pred),
+                int(sample_index), layer_id, source,
+                None if epsilon is None else round(float(epsilon), 8),
+                int(maxdim), int(output_index),
+            )
+            cached = self._analysis_cache.get(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True, "compute_ms": 0.0}
             arch = dict(self.arch or {})
             activation = self.config.net.activation
             arrays = self.model.export_arrays()
             index = int(np.clip(sample_index, 0, len(self._dataset_samples) - 1))
             sample = self._dataset_samples[index]
             sample_x = self._dataset_x[index : index + 1].copy()
-            count = min(len(self._dataset_samples), 64)
+            count = min(len(self._dataset_samples), 200)
             examples_x = self._dataset_x[:count].copy()
             dataset_pred = None
             if self._dataset_pred is not None and index < len(self._dataset_pred):
@@ -704,6 +743,9 @@ class TrainingSession:
             step = int(self.step)
             epoch = int(self._epoch)
             example_targets = self._dataset_y[:count].tolist()
+            example_compositions = [
+                sample["composition"] for sample in self._dataset_samples[:count]
+            ]
             example_preds = (
                 self._dataset_pred[:count].tolist()
                 if self._dataset_pred is not None
@@ -743,7 +785,7 @@ class TrainingSession:
             "n_points": int(points.shape[0]),
             "dim": int(points.shape[1]),
         }
-        return {
+        result = {
             "ok": True,
             "source": source,
             "layer_id": layer_id,
@@ -768,6 +810,7 @@ class TrainingSession:
                 "pred_rounded": None if prediction is None else [int(max(0.0, np.floor(float(v) + 0.5))) for v in prediction],
             },
             "example_targets": example_targets,
+            "example_compositions": example_compositions,
             "example_preds": example_preds,
             "step": step,
             "epoch": epoch,
@@ -775,8 +818,15 @@ class TrainingSession:
             "backend": BACKEND_NAME,
             "mode": model.mode,
         }
+        result["cached"] = False
+        result["compute_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
+        with self._lock:
+            self._cache_put(self._analysis_cache, cache_key, result)
+        return result
 
-    def analyze_mechanism(self) -> dict[str, Any]:
+    def analyze_mechanism(self, quality: str = "auto") -> dict[str, Any]:
+        started = time.perf_counter()
+        quality = quality if quality in ("fast", "deep") else ("fast" if self.running else "deep")
         with self._lock:
             if self.model is None:
                 raise ValueError("Kein Modell geladen - bitte erst trainieren oder laden.")
@@ -784,22 +834,36 @@ class TrainingSession:
                 raise ValueError(
                     "Noch keine Beispiele im Replay-Buffer – bitte Training starten."
                 )
+            count = min(len(self._dataset_samples), 80 if quality == "fast" else 200)
+            folds = 3 if quality == "fast" else 5
+            cache_key = (
+                id(self.model), int(self.step), int(self._dataset_rev),
+                int(self._config_rev), None if self._dataset_pred is None else id(self._dataset_pred),
+                count, folds,
+            )
+            cached = self._mechanism_cache.get(cache_key)
+            if cached is not None:
+                return {**cached, "cached": True, "compute_ms": 0.0}
             arch = dict(self.arch or {})
             activation = self.config.net.activation
             arrays = self.model.export_arrays()
-            count = min(len(self._dataset_samples), 64)
             examples_x = self._dataset_x[:count].copy()
             targets = self._dataset_y[:count].copy()
+            compositions = [
+                sample["composition"] for sample in self._dataset_samples[:count]
+            ]
+            predictions = (
+                self._dataset_pred[:count].tolist()
+                if self._dataset_pred is not None
+                else None
+            )
             step = int(self.step)
             epoch = int(self._epoch)
         model = ActivationModel(arch, activation, arrays)
         catalog = model.catalog()
-        wanted = {"input", "post", "pool", "output"}
         entries = []
         for item in catalog:
             if item["source"] != "examples":
-                continue
-            if item["kind"] not in wanted:
                 continue
             if item["id"] == "input_flat" and int(item["shape"][0]) > 2048:
                 continue
@@ -809,13 +873,20 @@ class TrainingSession:
         rows = []
         matrices = []
         labels = []
-        for item in entries:
+        stage_for = lambda item: (
+            "input" if item["id"] == "input_flat"
+            else "encoder" if item["id"].startswith("enc")
+            else "pool" if item["id"] == "pool"
+            else "output" if item["id"] == "out"
+            else "head"
+        )
+        for layer_index, item in enumerate(entries):
             matrix = np.asarray(
                 model.representations(item["id"], examples_x, "examples")
             )
             if matrix.ndim == 1:
                 matrix = matrix[:, None]
-            probe = _ridge_cv(matrix, targets)
+            probe = _ridge_cv(matrix, targets, folds=folds)
             knn = _knn_cv(matrix, targets)
             intrinsic = _intrinsic(matrix)
             rows.append(
@@ -823,6 +894,9 @@ class TrainingSession:
                     "id": item["id"],
                     "label": item["label"],
                     "shape": [int(matrix.shape[0]), int(matrix.shape[1])],
+                    "kind": item.get("kind"),
+                    "stage": stage_for(item),
+                    "layer_index": int(layer_index),
                     "activation": item.get("activation"),
                     "probe_mae": probe["mae"],
                     "probe_mae_mean": probe.get("mae_mean"),
@@ -872,6 +946,22 @@ class TrainingSession:
         atlas = _neuron_atlas(matrices[best_index], targets)
         target_means = np.mean(targets, axis=0).tolist()
         output_row = next((row for row in rows if row["id"] == "out"), rows[-1])
+        if predictions:
+            pred_arr = np.asarray(predictions, dtype=np.float64)
+            n_eval = min(len(pred_arr), len(targets))
+            pred_arr = pred_arr[:n_eval]
+            eval_targets = targets[:n_eval]
+            rounded = np.maximum(np.floor(pred_arr + 0.5), 0.0)
+            data_mae = float(np.mean(np.abs(pred_arr - eval_targets)))
+            data_exact = float(np.mean(np.all(rounded == eval_targets, axis=1)))
+        else:
+            data_mae = None
+            data_exact = None
+        phase = (
+            "solved" if data_exact is not None and data_exact >= 0.9
+            else "fitting" if data_exact is not None and data_exact >= 0.35
+            else "early"
+        )
         probe_parts = [
             f"{item['label']}: CV-MAE {item['mae']:.3f}" for item in best_by_dim
         ]
@@ -882,7 +972,7 @@ class TrainingSession:
             f"Der Output erreicht CV-MAE {output_row['probe_mae_mean']:.3f}. "
             f"Effektive Dimension: {best_row['effective_rank']:.2f} von {best_row['shape'][1]}."
         )
-        return {
+        result = {
             "ok": True,
             "rows": rows,
             "cka": cka,
@@ -891,15 +981,31 @@ class TrainingSession:
             "best_by_dim": best_by_dim,
             "best_layer": best_row["label"],
             "best_layer_id": best_row["id"],
+            "best_mae": best_row.get("probe_mae_mean"),
+            "output_mae": output_row.get("probe_mae_mean"),
+            "output_exact": output_row.get("probe_exact"),
+            "data_mae": data_mae,
+            "data_exact": data_exact,
+            "phase": phase,
             "insight": insight,
             "atlas": atlas,
             "targets": targets.tolist(),
+            "compositions": compositions,
+            "predictions": predictions,
             "target_mean": target_means,
             "n": int(len(targets)),
+            "n_layers": int(len(rows)),
+            "quality": quality,
+            "folds": int(folds),
             "step": step,
             "epoch": epoch,
             "mode": model.mode,
         }
+        result["cached"] = False
+        result["compute_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
+        with self._lock:
+            self._cache_put(self._mechanism_cache, cache_key, result, limit=8)
+        return result
 
     def generate_test(
         self,
@@ -1083,16 +1189,21 @@ class TrainingSession:
                 cfg = self.config.model_copy(deep=True)
             if not n_points:
                 n_points = int(cfg.data.n_points)
+            saved_arch = dict(meta.get("arch") or {})
             arch = {
                 "mode": mode,
                 "widths": widths,
                 "encoder_width": encoder_width,
                 "n_points": n_points,
+                "activation": activation,
+                "encoder_activation": saved_arch.get("encoder_activation", activation),
+                "activations": saved_arch.get("activations", []),
             }
             cfg.data.n_points = n_points
             cfg.net.encoder = mode
             cfg.net.encoder_width = max(8, encoder_width or 64)
             cfg.net.activation = activation
+            cfg.net.layer_activations = [str(a) for a in arch.get("activations", [])][:-1]
             cfg.net.arch_mode = "manual"
             cfg.net.manual_widths = [int(w) for w in widths[1:-1]]
             cfg = AppConfig.model_validate(cfg.model_dump())
@@ -1124,6 +1235,7 @@ class TrainingSession:
         with self._lock:
             self.config = cfg
             self.model = model
+            self._clear_analysis_cache()
             self.arch = {
                 **arch,
                 "activation": activation,
@@ -1257,6 +1369,7 @@ class TrainingSession:
                 "dataset_active": [int(v) for v in self._dataset_active],
                 "dataset_size": int(self.config.data.dataset_size),
                 "new_ratio": float(self.config.data.new_ratio),
+                "refresh_rate": float(self.config.data.refresh_rate),
                 "epoch": int(self._epoch),
                 "confusion": self._confusion,
                 "history": entries,

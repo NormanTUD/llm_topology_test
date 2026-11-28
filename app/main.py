@@ -159,9 +159,9 @@ def analysis(
 
 
 @app.get("/api/mechanism")
-def mechanism() -> dict:
+def mechanism(quality: str = "auto") -> dict:
     try:
-        return session.analyze_mechanism()
+        return session.analyze_mechanism(quality=quality)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
