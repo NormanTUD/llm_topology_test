@@ -10,13 +10,16 @@ Usage:
 
 The first invocation creates .venv through uv, installs the app, tries to
 install a CPU PyTorch wheel and then silently re-executes itself inside the
-managed environment. No user interaction is required.
+managed environment. A requirements/platform/torch/ripser stamp skips the
+slow uv sync on later starts. No user interaction is required.
 """
 
 from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
+import json
 import os
 import shutil
 import socket
@@ -39,6 +42,9 @@ LOG = ROOT / ".bootstrap.log"
 REQUIREMENTS = ROOT / "requirements.txt"
 MARK = "TOPOLAB_BOOTSTRAPPED"
 TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
+STAMP_VERSION = 1
+STAMP_NAME = ".topolab-deps.json"
+RUNTIME_MODULES = ("fastapi", "uvicorn", "websockets", "numpy", "pydantic", "rich")
 
 
 def _log(msg: str) -> None:
@@ -104,8 +110,12 @@ def _resolve_env() -> Path:
     valid: list[tuple[Path, Path, bool]] = []
     for env_dir in (CACHE_ENV, REPO_ENV):
         python = _venv_python_for(env_dir)
-        if python is not None and _venv_python_ok(python):
-            valid.append((env_dir, python, _has_module(python, "torch")))
+        if python is None:
+            continue
+        # A current stamp already implies a working Python; avoid spawning a
+        # validation process for every environment on every start.
+        if _read_stamp(env_dir) is not None or _venv_python_ok(python):
+            valid.append((env_dir, python, _env_has_torch(env_dir, python)))
 
     # Prefer the persistent cache environment if it already has PyTorch.
     for env_dir, _python, has_torch in valid:
@@ -169,6 +179,125 @@ def _venv_python_ok(python: Path) -> bool:
         return False
 
 
+def _requirements_hash() -> str:
+    try:
+        payload = REQUIREMENTS.read_bytes()
+    except OSError:
+        payload = b""
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _stamp_path(env_dir: Path) -> Path:
+    return env_dir / STAMP_NAME
+
+
+def _read_stamp(env_dir: Path) -> dict | None:
+    path = _stamp_path(env_dir)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    python = _venv_python_for(env_dir)
+    if (
+        data.get("version") != STAMP_VERSION
+        or data.get("requirements") != _requirements_hash()
+        or bool(data.get("musl")) != _is_musl()
+        or python is None
+        or data.get("python") != str(python)
+    ):
+        return None
+    return data
+
+
+def _write_stamp(env_dir: Path, torch: bool, ripser: bool) -> None:
+    python = _venv_python_for(env_dir)
+    if python is None:
+        return
+    payload = {
+        "version": STAMP_VERSION,
+        "requirements": _requirements_hash(),
+        "musl": _is_musl(),
+        "python": str(python),
+        "torch": bool(torch),
+        "ripser": bool(ripser),
+    }
+    try:
+        _stamp_path(env_dir).write_text(json.dumps(payload), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _has_spec(python: Path, module: str) -> bool:
+    code = (
+        "import importlib.util, sys; "
+        f"sys.exit(0 if importlib.util.find_spec({module!r}) else 1)"
+    )
+    return subprocess.run(
+        [str(python), "-I", "-c", code],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
+def _spec_state(python: Path) -> dict[str, bool] | None:
+    names = json.dumps([*RUNTIME_MODULES, "torch", "ripser"])
+    code = (
+        "import importlib.util, json; "
+        f"mods=json.loads({names!r}); "
+        "print(json.dumps({m: importlib.util.find_spec(m) is not None for m in mods}))"
+    )
+    try:
+        proc = subprocess.run(
+            [str(python), "-I", "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if proc.returncode != 0:
+            return None
+        return json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _runtime_specs_ok(python: Path) -> bool:
+    state = _spec_state(python)
+    return state is not None and all(state.get(name, False) for name in RUNTIME_MODULES)
+
+
+def _torch_present(python: Path, env_dir: Path) -> bool:
+    return _has_spec(python, "torch") and not (env_dir / ".torch_import_failed").exists()
+
+
+def _ripser_present(python: Path, env_dir: Path) -> bool:
+    return _has_spec(python, "ripser") and not (env_dir / ".no_ripser").exists()
+
+
+def _env_has_torch(env_dir: Path, python: Path) -> bool:
+    stamp = _read_stamp(env_dir)
+    if stamp is not None:
+        return bool(stamp.get("torch"))
+    return _torch_present(python, env_dir)
+
+
+def _try_fast_boot(python: Path) -> bool:
+    stamp = _read_stamp(VENV)
+    if stamp is None:
+        return False
+    spec = _spec_state(python)
+    if spec is None or not all(spec.get(name, False) for name in RUNTIME_MODULES):
+        return False
+    torch_ready = bool(spec.get("torch")) and not (VENV / ".torch_import_failed").exists()
+    ripser_ready = bool(spec.get("ripser")) and not (VENV / ".no_ripser").exists()
+    if bool(stamp.get("torch")) != torch_ready:
+        return False
+    if bool(stamp.get("ripser")) != ripser_ready:
+        return False
+    _append_log(f"fast boot: stamp ok, python={python}\n")
+    _log("Umgebung bereit.")
+    return True
+
+
 def _is_musl() -> bool:
     return bool(glob.glob("/lib/ld-musl-*.so.1") or glob.glob("/lib64/ld-musl-*.so.1"))
 
@@ -178,12 +307,18 @@ def _bootstrap() -> None:
         LOG.write_text("", encoding="utf-8")
     except OSError:
         pass
-    uv = _ensure_uv()
+
     python = _venv_python()
+    if python is not None and _try_fast_boot(python):
+        env = os.environ.copy()
+        env[MARK] = "1"
+        env.setdefault("PYTHONUNBUFFERED", "1")
+        os.execve(str(python), [str(python), str(ROOT / "run.py"), *sys.argv[1:]], env)
     if python is not None and not _venv_python_ok(python):
         _log("Bestehende Umgebung ist unbrauchbar - wird ersetzt ...")
         python = None
     if python is None:
+        uv = _ensure_uv()
         if VENV.exists():
             _log(f"Ersetze unbrauchbare uv-Umgebung: {VENV}")
             _run([uv, "venv", "--clear", "--no-project", "--no-config", "--python", "3.12", str(VENV)])
@@ -194,41 +329,57 @@ def _bootstrap() -> None:
     if python is None:
         raise SystemExit("[topo-lab] venv konnte nicht erstellt werden.")
 
-    _log("Synchronisiere Abhängigkeiten ...")
-    if REQUIREMENTS.exists():
-        # Install runtime deps only. This avoids building a local project and
-        # therefore avoids parsing unrelated parent pyproject.toml files.
-        _run(
-            [
-                uv,
-                "pip",
-                "install",
-                "--no-config",
-                "--python",
-                str(python),
-                "-r",
-                str(REQUIREMENTS),
-            ]
-        )
+    uv = _ensure_uv()
+    stamp = _read_stamp(VENV)
+    if stamp is None or not _runtime_specs_ok(python):
+        _log("Synchronisiere Abhängigkeiten ...")
+        if REQUIREMENTS.exists():
+            # Install runtime deps only. This avoids building a local project and
+            # therefore avoids parsing unrelated parent pyproject.toml files.
+            _run(
+                [
+                    uv,
+                    "pip",
+                    "install",
+                    "--no-config",
+                    "--python",
+                    str(python),
+                    "-r",
+                    str(REQUIREMENTS),
+                ]
+            )
+        else:
+            _run([uv, "pip", "install", "--no-config", "--python", str(python), "-e", str(ROOT)])
     else:
-        _run([uv, "pip", "install", "--no-config", "--python", str(python), "-e", str(ROOT)])
+        _append_log("runtime specs ok, skip dependency sync\n")
+        _log("Abhängigkeiten sind aktuell.")
 
     if VENV != REPO_ENV:
         _append_log(f"selected env: {VENV}\n")
+
     torch_marker = VENV / ".musl_no_torch"
     torch_broken = VENV / ".torch_import_failed"
+    torch_ready = _torch_present(python, VENV)
     if _is_musl():
+        torch_ready = False
         if not torch_marker.exists():
-            if not _has_module(python, "torch"):
+            if not _has_spec(python, "torch"):
                 _log("musl erkannt - keine PyTorch-Wheels; starte mit NumPy-Backend.")
                 torch_marker.write_text("musl\n", encoding="utf-8")
             else:
                 torch_marker.unlink(missing_ok=True)
-    elif _has_module(python, "torch"):
+    elif torch_ready:
         torch_broken.unlink(missing_ok=True)
     elif torch_broken.exists():
         _log(
             "PyTorch-Import schlägt weiterhin fehl - NumPy-Backend. "
+            "Für einen neuen Versuch .venv/.torch_import_failed löschen."
+        )
+    elif _has_spec(python, "torch"):
+        # The package exists but an earlier import was marked broken.  Keep the
+        # fast fallback instead of importing torch on every start.
+        _log(
+            "PyTorch ist installiert, wurde aber als defekt markiert - NumPy-Backend. "
             "Für einen neuen Versuch .venv/.torch_import_failed löschen."
         )
     else:
@@ -254,15 +405,19 @@ def _bootstrap() -> None:
             )
         except SystemExit:
             _log("PyTorch nicht verfügbar - starte mit NumPy-Backend.")
-        if not _has_module(python, "torch"):
+        torch_ready = _has_module(python, "torch")
+        if not torch_ready:
             torch_broken.write_text("import failed\n", encoding="utf-8")
             _log(
                 "PyTorch installiert, aber Import fehlgeschlagen - NumPy-Backend. "
                 "Für einen neuen Versuch .venv/.torch_import_failed löschen."
             )
+        else:
+            torch_broken.unlink(missing_ok=True)
 
     ripser_marker = VENV / ".no_ripser"
-    if not _is_musl() and not _has_module(python, "ripser"):
+    ripser_ready = _ripser_present(python, VENV)
+    if not _is_musl() and not ripser_ready:
         if ripser_marker.exists():
             _log("TDA bleibt deaktiviert (ripser-Marker). Für neuen Versuch .no_ripser löschen.")
         else:
@@ -283,15 +438,18 @@ def _bootstrap() -> None:
             except SystemExit:
                 ripser_marker.write_text("install failed\n", encoding="utf-8")
                 _log("ripser nicht verfügbar - TDA-Ansicht bleibt deaktiviert.")
-            if _has_module(python, "ripser"):
+            ripser_ready = _has_module(python, "ripser")
+            if ripser_ready:
                 ripser_marker.unlink(missing_ok=True)
+    elif ripser_ready:
+        ripser_marker.unlink(missing_ok=True)
 
+    _write_stamp(VENV, torch_ready, ripser_ready)
     env = os.environ.copy()
     env[MARK] = "1"
     env.setdefault("PYTHONUNBUFFERED", "1")
     _log("Starte Topo Lab ...")
     os.execve(str(python), [str(python), str(ROOT / "run.py"), *sys.argv[1:]], env)
-
 
 def _free_port(start: int, host: str) -> int:
     for port in range(start, start + 80):

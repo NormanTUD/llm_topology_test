@@ -23,11 +23,17 @@ Beim ersten Start passiert automatisch:
 2. Eine persistente uv-Umgebung wird unter
    `~/.cache/topolab/venv-3.12` erstellt (oder `TOPOLAB_VENV`, falls gesetzt).
    Eine funktionierende vorhandene `.venv` wird weiterverwendet.
-3. Laufzeit-Abhängigkeiten werden aus `requirements.txt` installiert (kein
-   lokales Paket-Build nötig); zusätzlich wird ein CPU-PyTorch-Wheel einmalig
-   über den uv-Cache installiert.
+3. Laufzeit-Abhängigkeiten werden nur beim ersten Start (oder nach einer
+   Änderung von `requirements.txt`) aus `requirements.txt` synchronisiert;
+   zusätzlich wird ein CPU-PyTorch-Wheel einmalig über den uv-Cache installiert.
+   Danach schreibt `run.py` einen kleinen Stamp in die Umgebung
+   (`<venv>/.topolab-deps.json`). Solange Requirements, Python-Pfad und
+   torch/ripser-Status passen, startet jeder weitere Lauf ohne uv-Sync.
 4. Der Prozess re-executed sich unsichtbar in die verwaltete Umgebung und
    startet den Server auf <http://127.0.0.1:8000>.
+
+Erzwungener Neu-Sync: `.topolab-deps.json` in der verwendeten Umgebung
+löschen. Der Stamp wird nach dem nächsten erfolgreichen Setup neu erzeugt.
 
 `run.py` nutzt standardmäßig eine **persistente uv-Umgebung außerhalb des
 Repos**, damit PyTorch nicht bei jedem Start neu installiert wird:
