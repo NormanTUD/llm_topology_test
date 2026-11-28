@@ -555,8 +555,12 @@ class TrainingSession:
                     limit = self.config.train.steps_per_sec
                 if limit > 0:
                     target = 1.0 / limit
-                    if elapsed < target:
-                        time.sleep(target - elapsed)
+                    deadline = time.perf_counter() + max(0.0, target - elapsed)
+                    while self.running:
+                        remaining = deadline - time.perf_counter()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(0.02, remaining))
                 now = time.perf_counter()
                 due = False
                 with self._lock:
@@ -595,6 +599,8 @@ class TrainingSession:
             ):
                 return
             loss = self.model.train_batch(x, y, cfg.train.loss, cfg.train.grad_clip)
+            if not self.running:
+                return
             if not np.isfinite(loss):
                 raise RuntimeError(
                     "Loss ist nicht endlich (NaN/Inf). Learning Rate senken oder Reset."
@@ -671,8 +677,12 @@ class TrainingSession:
         if pred is not None and (force_pred or not self.needs_restart) and np.all(np.isfinite(pred)):
             pred_list = [round(float(v), 4) for v in pred]
             rounded_list = [int(max(0.0, np.floor(float(v) + 0.5))) for v in pred]
+        uid = sample.get("uid")
+        if uid is None:
+            uid = f"slot:{sample_id}"
         return {
             "id": sample_id,
+            "uid": uid,
             "points": [round(float(v), 4) for v in points.reshape(-1)],
             "labels": labels.astype(int).tolist(),
             "source_points": source_points,

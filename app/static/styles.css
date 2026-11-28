@@ -1474,3 +1474,50 @@ button[data-help], select[data-help], input[data-help] { cursor: pointer; }
 .batch-err.ok { color: #86efac; border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.09); }
 .batch-err.no { color: #fecaca; border-color: rgba(239,68,68,.38); background: rgba(239,68,68,.1); }
 .comp-row.has-n .comp-npair { display: flex; }
+
+/* ------------------------------------------------------ training heatmap */
+.mini-loss { position: relative; width: 116px; height: 36px; padding: 3px 6px; border: 1px solid rgba(34,211,238,.18); border-radius: 8px; background: rgba(3,9,18,.55); cursor: pointer; overflow: hidden; }
+.mini-loss canvas { display: block; width: 100%; height: 100%; }
+.mini-loss span { position: absolute; right: 5px; top: 3px; font-family: var(--mono); font-size: 6px; letter-spacing: .1em; color: var(--dim); pointer-events: none; }
+.mini-loss:hover { border-color: rgba(34,211,238,.45); }
+.stage-body { display: flex; gap: 9px; height: 620px; padding: 0 12px; min-height: 0; }
+.stage-body .viewport-wrap { flex: 1; margin: 0; height: 100%; min-width: 0; }
+.buffer-heatmap-panel { flex: 0 0 228px; display: flex; flex-direction: column; min-width: 0; padding: 9px; border: 1px solid rgba(148,163,184,.13); border-radius: 14px; background: rgba(3,9,18,.46); }
+.heatmap-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; margin-bottom: 7px; }
+.heatmap-head h3 { margin: 2px 0 0; font-size: 11px; }
+.heatmap-head .chip-soft { white-space: nowrap; font-size: 7px; }
+.buffer-heatmap { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 2px; align-content: start; flex: 1; min-height: 0; }
+.heat-cell { position: relative; width: 100%; aspect-ratio: 1; min-width: 0; padding: 0; border: 1px solid rgba(148,163,184,.12); border-radius: 3px; background: rgba(148,163,184,.06); cursor: pointer; transition: filter .12s ease, outline-color .12s ease; }
+.heat-cell:hover { filter: brightness(1.28); z-index: 2; }
+.heat-cell.perfect { border-color: rgba(34,197,94,.55); }
+.heat-cell.worst { box-shadow: inset 0 0 0 1px rgba(239,68,68,.45); }
+.heat-cell.empty { opacity: .18; cursor: default; }
+.heat-cell.is-new::after { content: ""; position: absolute; top: 1px; right: 1px; width: 3px; height: 3px; border-radius: 50%; background: #67e8f9; box-shadow: 0 0 5px #22d3ee; }
+.heat-cell.is-active { outline: 1px solid rgba(163,230,53,.9); outline-offset: 1px; z-index: 1; }
+.heat-cell.is-new { animation: heatPop .45s ease; }
+.heatmap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding-top: 7px; font-family: var(--mono); font-size: 7px; color: var(--dim); }
+.heatmap-legend .batch-heat-legend i { width: 44px; }
+.heat-new, .heat-active { display: inline-flex; align-items: center; gap: 4px; }
+.heat-new i { width: 5px; height: 5px; border-radius: 50%; background: #22d3ee; box-shadow: 0 0 5px #22d3ee; }
+.heat-active i { width: 7px; height: 7px; border: 1px solid rgba(163,230,53,.8); border-radius: 2px; }
+.heatmap-info { padding-top: 6px; font-family: var(--mono); font-size: 7px; line-height: 1.45; color: var(--dim); }
+@keyframes heatPop { from { transform: scale(.72); filter: brightness(1.6); } to { transform: scale(1); filter: brightness(1); } }
+@media (max-width: 1240px) {
+  .stage-body { height: 540px; }
+  .buffer-heatmap-panel { flex-basis: 205px; }
+}
+@media (max-width: 980px) {
+  .stage-body { height: auto; flex-direction: column; }
+  .stage-body .viewport-wrap { height: 430px; }
+  .buffer-heatmap-panel { flex: none; width: auto; }
+  .buffer-heatmap { grid-template-columns: repeat(20, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .mini-loss { width: 76px; }
+  .stage-body { padding: 0 8px; }
+  .stage-body .viewport-wrap { height: 380px; }
+  .buffer-heatmap { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+}
+.train-layout .stage .stage-body .viewport-wrap { height: 100%; margin: 0; }
+@media (max-width: 980px) { .train-layout .stage .stage-body .viewport-wrap { height: 430px; } }
+@media (max-width: 620px) { .train-layout .stage .stage-body .viewport-wrap { height: 380px; } }

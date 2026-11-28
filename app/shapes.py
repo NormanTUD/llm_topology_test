@@ -10,6 +10,7 @@ organic.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from math import ceil, pi, sqrt
 from typing import Any
@@ -19,6 +20,7 @@ import numpy as np
 from .config import DataConfig, ShapeRow
 
 TAU = 2.0 * pi
+_SAMPLE_UID = itertools.count(1)
 
 
 @dataclass(frozen=True)
@@ -751,6 +753,7 @@ def generate_sample(
 
     betti = np.sum([inst.betti for inst in instances], axis=0).astype(np.float32)
     return {
+        "uid": int(next(_SAMPLE_UID)),
         "points": points.astype(np.float32),
         "labels": labels,
         "betti": betti,

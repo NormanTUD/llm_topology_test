@@ -221,6 +221,7 @@ const state = {
   lastMiniDraw: 0,
   batchViewportKey: "",
   lastBatchViewportCheck: 0,
+  heatmap: { size: 0, cells: [], uidCell: new Map(), cellUid: [], items: [], seen: new Set(), newUntil: new Map(), initialized: false },
   startupFromServer: false,
   startupFinal: true,
   startupVisible: false,
@@ -990,6 +991,7 @@ function activateTab(name) {
   } else if (name === "models") {
     updateModelDetails();
   }
+  renderMiniLoss();
 }
 
 async function refreshMechanism(force = false, quality = null) {
@@ -3649,6 +3651,7 @@ function bindControls() {
     }
   });
 
+  $("#mini-loss").addEventListener("click", () => activateTab("train"));
   $("#btn-reset").addEventListener("click", async () => {
     const startupBegan = performance.now();
     beginStartup("model", "Modell und Datensatz werden neu erzeugt …");
@@ -3989,6 +3992,7 @@ function applySnapshot(snapshot, opts = {}) {
   }
   appendHistory(snapshot.history);
   if (snapshot.step > state.lastStep) state.lastStep = snapshot.step;
+  renderMiniLoss();
 
   if (state.pauseRequested && snapshot.running) {
     snapshot = { ...snapshot, running: false, status: "paused", starting: false, sps: 0 };
@@ -4076,6 +4080,48 @@ function applySnapshot(snapshot, opts = {}) {
       renderErrorExplorer();
     }
   }
+}
+
+
+function renderMiniLoss() {
+  const btn = $("#mini-loss");
+  const canvas = $("#mini-loss-canvas");
+  if (!btn || !canvas) return;
+  const show = state.activeTab !== "train" && state.history.length > 1;
+  btn.classList.toggle("hidden", !show);
+  if (!show) return;
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const history = state.history.slice(-120);
+  const values = [];
+  history.forEach((entry) => {
+    if (Number.isFinite(Number(entry[1]))) values.push(Number(entry[1]));
+    if (Number.isFinite(Number(entry[2]))) values.push(Number(entry[2]));
+  });
+  if (values.length < 2) return;
+  const lo = Math.max(1e-9, Math.min(...values));
+  const hi = Math.max(lo * 1.08, ...values);
+  const x = (idx) => 3 + (idx / Math.max(1, history.length - 1)) * (w - 6);
+  const y = (value) => h - 3 - ((Math.log(Math.max(value, lo)) - Math.log(lo)) / Math.max(1e-9, Math.log(hi) - Math.log(lo))) * (h - 6);
+  ctx.strokeStyle = "rgba(148,163,184,.12)";
+  ctx.beginPath(); ctx.moveTo(0, h - 3); ctx.lineTo(w, h - 3); ctx.stroke();
+  const draw = (key, color) => {
+    ctx.beginPath();
+    let started = false;
+    history.forEach((entry, idx) => {
+      const value = Number(entry[key]);
+      if (!Number.isFinite(value) || value <= 0) { started = false; return; }
+      const px = x(idx), py = y(value);
+      if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
+    });
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  };
+  draw(1, "#22d3ee");
+  draw(2, "#f472b6");
+  const last = history[history.length - 1];
+  btn.title = `Mini-Loss · Train ${fmtLoss(last?.[1])} · Val ${fmtLoss(last?.[2])} · Klick öffnet Training`;
 }
 
 function renderStatus(s) {
@@ -4245,7 +4291,7 @@ function renderSample(sample, snapshot, opts = {}) {
   const n = sample.points.length / 3;
   const sourceN = sample.source_points || n;
   const pointText = sourceN > n ? `${fmtInt(n)} von ${fmtInt(sourceN)}` : fmtInt(n);
-  $("#viewer-caption").textContent = `${pointText} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}${viewerFallback ? " · 2D-Projektion" : ""}`;
+  $("#viewer-caption").textContent = `${pointText} Punkte · ${sample.instances} Instanz${sample.instances === 1 ? "" : "en"}${viewerFallback ? " · 2D-Projektion" : " · ziehen = drehen · Mausrad = zoomen"}`;
   $("#foot-sample").textContent = opts.focus
     ? `Beispiel ${Number(sample.slot) + 1}`
     : `Probe · ${sample.id}`;
@@ -4358,6 +4404,7 @@ function renderDataset(batch, snapshot) {
   $("#btn-batch-live").classList.toggle("active", state.focusSlot == null);
   if (!batch.length) {
     grid.innerHTML = `<div class="empty-small">Noch kein Datensatz – Training starten.</div>`;
+    renderBufferHeatmap(null);
     return;
   }
   const cards = ensureBatchCards(grid, batch.length);
@@ -4430,6 +4477,141 @@ function renderDataset(batch, snapshot) {
       card._miniStale = false;
     }
   });
+  renderBufferHeatmap(snapshot);
+}
+
+
+function heatmapDatasetKey(sample, index) {
+  if (sample?.uid != null) return `u:${sample.uid}`;
+  if (sample?.id != null) return `i:${sample.id}`;
+  return `s:${sample?.slot ?? index}`;
+}
+
+function ensureHeatmapCells(wrap, size) {
+  const heat = state.heatmap;
+  if (heat.size === size && heat.cells.length === size) return;
+  wrap.innerHTML = "";
+  heat.size = size;
+  heat.cells = [];
+  heat.cellUid = Array(size).fill(null);
+  heat.uidCell.clear();
+  heat.items = Array(size).fill(null);
+  heat.seen = new Set();
+  heat.newUntil.clear();
+  heat.initialized = false;
+  for (let idx = 0; idx < size; idx += 1) {
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "heat-cell empty";
+    cell.dataset.index = String(idx);
+    wrap.appendChild(cell);
+    heat.cells.push(cell);
+  }
+}
+
+function bufferHeatColor(error, maxError) {
+  if (error == null) return { color: "#64748b", t: 0 };
+  const t = maxError <= 0 ? 0 : clamp(error / maxError, 0, 1);
+  return { color: rampColor(["#22c55e", "#fbbf24", "#ef4444"], t), t };
+}
+
+function renderBufferHeatmap(snapshot) {
+  const wrap = $("#buffer-heatmap");
+  if (!wrap) return;
+  const dataset = snapshot?.dataset || [];
+  const size = Math.max(1, Math.min(256, Number(snapshot?.dataset_size || state.config?.data?.dataset_size || 200)));
+  ensureHeatmapCells(wrap, size);
+  const heat = state.heatmap;
+  if (!dataset.length) {
+    heat.cells.forEach((cell) => {
+      cell.className = "heat-cell empty";
+      cell.style.background = "";
+      cell.style.borderColor = "";
+      cell.title = "freier Buffer-Slot";
+      cell.dataset.slot = "";
+    });
+    const status = $("#heatmap-status");
+    if (status) status.textContent = "leer";
+    const info = $("#heatmap-info");
+    if (info) info.textContent = "Training starten, um den Buffer zu füllen.";
+    return;
+  }
+  const currentKeys = new Set(dataset.map((sample, index) => heatmapDatasetKey(sample, index)));
+  const now = performance.now();
+  for (let cell = 0; cell < heat.cellUid.length; cell += 1) {
+    const key = heat.cellUid[cell];
+    if (key && !currentKeys.has(key)) {
+      heat.uidCell.delete(key);
+      heat.cellUid[cell] = null;
+      heat.items[cell] = null;
+    }
+  }
+  const errors = dataset.map((sample) => {
+    if (!sample?.pred_rounded || !Array.isArray(sample.betti)) return null;
+    return sample.pred_rounded.reduce((sum, value, dim) => sum + Math.abs(value - sample.betti[dim]), 0);
+  });
+  const maxError = Math.max(0, ...errors.filter((value) => value != null));
+  let fresh = 0;
+  dataset.forEach((sample, index) => {
+    const key = heatmapDatasetKey(sample, index);
+    let cell = heat.uidCell.get(key);
+    if (cell == null) {
+      cell = heat.cellUid.indexOf(null);
+      if (cell < 0) {
+        cell = index % size;
+        const oldKey = heat.cellUid[cell];
+        if (oldKey) heat.uidCell.delete(oldKey);
+      }
+      heat.uidCell.set(key, cell);
+      heat.cellUid[cell] = key;
+      if (heat.initialized && !heat.seen.has(key)) {
+        heat.newUntil.set(key, now + 1700);
+        fresh += 1;
+      }
+      heat.seen.add(key);
+    }
+    heat.items[cell] = { ...sample, _heatIndex: index };
+  });
+  let maxVisibleError = 0;
+  heat.cells.forEach((cell, index) => {
+    const key = heat.cellUid[index];
+    const sample = heat.items[index];
+    if (!key || !sample) {
+      cell.className = "heat-cell empty";
+      cell.style.background = "";
+      cell.style.borderColor = "";
+      cell.title = "freier Buffer-Slot";
+      cell.dataset.slot = "";
+      cell.dataset.key = "";
+      return;
+    }
+    const error = errors[sample._heatIndex];
+    const { color, t } = bufferHeatColor(error, maxError);
+    const [r, g, b] = hexRgb(color);
+    const active = !!sample.active;
+    const isNew = (heat.newUntil.get(key) || 0) > now;
+    const alpha = error === 0 ? 0.72 : error == null ? 0.08 : 0.3 + 0.58 * t;
+    const borderAlpha = error == null ? 0.16 : 0.35 + 0.55 * t;
+    cell.className = `heat-cell${error === 0 ? " perfect" : ""}${error != null && error > 0 && t >= 0.999 ? " worst" : ""}${active ? " is-active" : ""}${isNew ? " is-new" : ""}`;
+    cell.dataset.slot = String(sample.slot ?? sample._heatIndex);
+    cell.dataset.key = key;
+    cell.dataset.errorState = error == null ? "waiting" : error === 0 ? "perfect" : "graded";
+    cell.style.background = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+    cell.style.borderColor = `rgba(${r}, ${g}, ${b}, ${borderAlpha.toFixed(3)})`;
+    cell.title = `#${(sample.slot ?? sample._heatIndex) + 1} · ${compositionSummary(sample.composition) || "leer"} · Ziel [${(sample.betti || []).join(",")}] · Netz [${(sample.pred_rounded || []).join(",") || "–"}] · Δ ${error == null ? "–" : error}${active ? " · aktive Batch" : ""}${isNew ? " · neu" : ""}`;
+    if (error != null) maxVisibleError = Math.max(maxVisibleError, error);
+  });
+  const activeCount = dataset.filter((sample) => sample.active).length;
+  const currentNew = [...heat.newUntil.entries()].filter(([, until]) => until > now).length;
+  const status = $("#heatmap-status");
+  if (status) status.textContent = `${dataset.length}/${size} · ${activeCount} aktiv`;
+  const info = $("#heatmap-info");
+  if (info) {
+    const newRatio = snapshot?.new_ratio ?? state.config?.data?.new_ratio ?? 0.2;
+    const refresh = snapshot?.refresh_rate ?? state.config?.data?.refresh_rate ?? 0.01;
+    info.textContent = `${Math.round(newRatio * 100)}% neu/Batch · ${Math.round(refresh * 100)}% Refresh · ${currentNew ? `${currentNew} neu markiert` : "keine neuen Zellen"}${maxVisibleError ? ` · max Δ ${maxVisibleError}` : ""}`;
+  }
+  heat.initialized = true;
 }
 
 function bindBatchLazyRendering() {
@@ -4459,6 +4641,12 @@ function bindBatchLazyRendering() {
   document.addEventListener("scroll", schedule, { passive: true, capture: true });
   window.addEventListener("wheel", schedule, { passive: true });
   window.addEventListener("resize", schedule);
+  $("#buffer-heatmap")?.addEventListener("click", (event) => {
+    const cell = event.target.closest(".heat-cell");
+    if (!cell || cell.classList.contains("empty")) return;
+    const slot = toInt(cell.dataset.slot, -1);
+    if (slot >= 0) focusSlot(slot);
+  });
 }
 
 function drawMiniSample(canvas, sample) {
@@ -4947,13 +5135,19 @@ function initViewer() {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.075;
-  controls.enablePan = false;
+  controls.enablePan = true;
+  controls.screenSpacePanning = false;
   controls.minDistance = 1.5;
   controls.maxDistance = 8.0;
   controls.autoRotate = true;
   controls.autoRotateSpeed = 0.55;
   controls.rotateSpeed = 0.62;
   controls.target.set(0, 0, 0);
+  renderer.domElement.addEventListener("pointerdown", () => {
+    controls.autoRotate = false;
+    const rotate = $("#view-rotate");
+    if (rotate) rotate.checked = false;
+  });
 
   const grid = new THREE.GridHelper(8, 32, 0x155e75, 0x0f172a);
   grid.position.y = -1.62;
@@ -4981,7 +5175,7 @@ function initViewer() {
         vColor = color;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_PointSize = uSize * uPixelRatio * (40.0 / max(0.55, -mv.z)) * (1.0 + 0.38 * uFlash);
-        gl_PointSize = clamp(gl_PointSize, 1.0, 26.0);
+        gl_PointSize = clamp(gl_PointSize, 1.0, 22.0);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -4993,9 +5187,9 @@ function initViewer() {
         float d = length(p);
         float core = smoothstep(0.5, 0.10, d);
         float halo = smoothstep(0.5, 0.0, d);
-        float alpha = core * 0.82 + halo * (0.26 + 0.32 * uFlash);
+        float alpha = core * 0.78 + halo * (0.08 + 0.16 * uFlash);
         if (alpha < 0.012) discard;
-        vec3 col = vColor * (0.82 + 0.55 * uFlash);
+        vec3 col = vColor * (0.92 + 0.20 * uFlash);
         gl_FragColor = vec4(col, alpha);
         #include <colorspace_fragment>
       }
@@ -5267,6 +5461,7 @@ async function init() {
     buildTheory();
     state.history = Array.isArray(data.history) ? data.history : [];
     state.lastStep = state.history.length ? Number(state.history[state.history.length - 1][0]) : -1;
+    renderMiniLoss();
     applySnapshot(data.snapshot, { initial: true });
     renderSampleLog();
   } catch (err) {
