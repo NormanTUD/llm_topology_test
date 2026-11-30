@@ -238,7 +238,7 @@ const state = {
     subtab: "overview", method: "linear",
     colorMode: localStorage.getItem("topolab-color-mode-v2") || "b1",
     tdaView: "barcode", errorMode: "errors", errorFilter: null,
-    requestId: 0, requestKey: null, lastKey: null, controller: null,
+    requestId: 0, requestKey: null, lastKey: null, lastAt: 0, autoAt: 0, controller: null,
     cycle: { active: false, timer: null, interval: 2200 },
     pcaScreen: [], probeScreen: [], lastMechanismStep: null,
     pca3dDirty: true, saliencyDirty: true,
@@ -1498,7 +1498,7 @@ function analysisRequestKey(analysis) {
   ].join("|");
 }
 
-async function refreshAnalysis(force = false) {
+async function refreshAnalysis(force = false, auto = false) {
   if (state.activeTab !== "analysis") return;
   const analysis = state.analysis;
   if (!state.snapshot?.dataset?.length) {
@@ -1510,6 +1510,7 @@ async function refreshAnalysis(force = false) {
   if (!force) {
     if (analysis.loading && analysis.requestKey === key) return;
     if (analysis.lastKey === key && analysis.lastAt && performance.now() - analysis.lastAt < 900) return;
+    if (auto && analysis.data && performance.now() - analysis.autoAt < 6000) return;
   }
   if (analysis.controller) {
     try { analysis.controller.abort(); } catch (_) { /* ignore */ }
@@ -1521,8 +1522,9 @@ async function refreshAnalysis(force = false) {
   analysis.requestKey = key;
   analysis.loading = true;
   analysis.lastAt = performance.now();
+  if (auto) analysis.autoAt = analysis.lastAt;
   setAnalysisBusy(true);
-  setAnalysisStatus("berechne …");
+  if (force || !analysis.data) setAnalysisStatus("berechne …");
   const params = new URLSearchParams({
     sample: String(analysis.sample),
     source: analysis.source,
@@ -1635,6 +1637,20 @@ function setAnalysisCycle(active) {
   analysis.cycle.timer = window.setTimeout(tick, analysis.cycle.interval);
 }
 
+function updateAnalysisAxesLabels(raw) {
+  const names = raw ? ["x", "y", "z"] : ["PC1", "PC2", "PC3"];
+  $$("#analysis-axes button[data-axes]").forEach((button) => {
+    const axes = button.dataset.axes;
+    button.textContent = axes === "3d"
+      ? "3D"
+      : `${names[Number(axes[0]) - 1]}×${names[Number(axes[1]) - 1]}`;
+  });
+  const wrap = $("#analysis-axes");
+  if (wrap) wrap.title = raw
+    ? "Echte 3D-Eingabekoordinaten · x/y/z, keine PCA"
+    : "Wählt die projizierten Achsen. PC1/PC2/PC3 sind die drei Hauptvarianzrichtungen.";
+}
+
 function analysisLayerOptions() {
   return $$("#analysis-layer option").map((option) => option.value);
 }
@@ -1687,7 +1703,11 @@ function renderAnalysis(data) {
     sampleMeta.classList.toggle("ok", err === 0);
   }
   const explained = data.pca.explained || [0, 0, 0];
-  $("#analysis-explained").textContent = `PC1 ${(100 * explained[0]).toFixed(1)}% · PC2 ${(100 * explained[1]).toFixed(1)}% · PC3 ${(100 * explained[2]).toFixed(1)}%`;
+  const rawInput = !!data.pca.raw;
+  $("#analysis-explained").textContent = rawInput
+    ? "Echte Eingabekoordinaten x/y/z · keine PCA"
+    : `PC1 ${(100 * explained[0]).toFixed(1)}% · PC2 ${(100 * explained[1]).toFixed(1)}% · PC3 ${(100 * explained[2]).toFixed(1)}%`;
+  updateAnalysisAxesLabels(rawInput);
   $("#analysis-shape").textContent = `Shape ${data.stats.shape.join("×")} · n=${data.stats.n_points}`;
   $("#analysis-eps-val").textContent = Number(data.tda?.epsilon ?? 0).toFixed(4);
   $("#analysis-saliency-out").textContent = ["b₀", "b₁", "b₂"][data.saliency.output_index] || "–";
@@ -1768,7 +1788,7 @@ function drawAnalysisPCA3D(data, canvasOverride = null, storeScreen = true) {
   [[1, 0, 0], [0, 1, 0], [0, 0, 1]].forEach((axis, axisIndex) => {
     const end = projectOrbit(axis, orbit, w, h);
     ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(end[0], end[1]); ctx.stroke();
-    const label = ["PC1", "PC2", "PC3"][axisIndex];
+    const label = (data.pca?.raw ? ["x", "y", "z"] : ["PC1", "PC2", "PC3"])[axisIndex];
     const labelPos = projectOrbit(axis.map((value) => value * 1.08), orbit, w, h);
     ctx.fillStyle = "rgba(226,240,255,.72)";
     ctx.font = "9px ui-monospace, monospace";
@@ -1902,10 +1922,11 @@ function renderAnalysisPCA(data, canvasOverride = null, axesOverride = null, sto
     ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, h - pad); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w - pad, y); ctx.stroke();
   }
+  const axisNames = data.pca?.raw ? ["x", "y", "z"] : ["PC1", "PC2", "PC3"];
   ctx.fillStyle = "rgba(148,163,184,0.55)";
   ctx.font = "9px ui-monospace, monospace";
-  ctx.fillText(`PC${ix + 1} →`, w - 48, h - 8);
-  ctx.save(); ctx.translate(10, 78); ctx.rotate(-Math.PI / 2); ctx.fillText(`PC${iy + 1} →`, 0, 0); ctx.restore();
+  ctx.fillText(`${axisNames[ix]} →`, w - 48, h - 8);
+  ctx.save(); ctx.translate(10, 78); ctx.rotate(-Math.PI / 2); ctx.fillText(`${axisNames[iy]} →`, 0, 0); ctx.restore();
   ctx.globalCompositeOperation = "lighter";
   if (storeScreen) state.analysis.pcaScreen = [];
   coords.forEach((point, idx) => {
@@ -4237,7 +4258,7 @@ function applySnapshot(snapshot, opts = {}) {
     populateAnalysisSamples();
     renderConfusion($("#confusion-grid"), snapshot.confusion);
     if ((snapshot.dataset?.length || 0) > 0) {
-      if (state.analysis.auto && !snapshot.starting) refreshAnalysis(false);
+      if (state.analysis.auto && !state.analysis.cycle.active && !snapshot.starting) refreshAnalysis(false, true);
       if (snapshot.running && !snapshot.starting) scheduleMechanismRefresh(false);
       if (state.analysis.subtab === "model") refreshModelSummary(false);
     } else {

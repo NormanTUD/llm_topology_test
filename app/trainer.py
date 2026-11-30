@@ -878,6 +878,13 @@ class TrainingSession:
         xs = sample_x if source == "points" else examples_x
         points = np.asarray(model.representations(layer_id, xs, source), dtype=np.float32)
         pca = _pca3(points)
+        if source == "points" and layer_id == "input" and points.ndim == 2 and points.shape[1] == 3:
+            pca = {
+                "coords": points.astype(np.float64).tolist(),
+                "explained": [0.0, 0.0, 0.0],
+                "center": points.mean(axis=0, dtype=np.float64).tolist(),
+                "raw": True,
+            }
         tda = _tda(points, epsilon, int(np.clip(maxdim, 0, 2)))
         gradient = model.input_gradient(sample_x, int(np.clip(output_index, 0, 2)))
         importance = np.linalg.norm(gradient, axis=1)
