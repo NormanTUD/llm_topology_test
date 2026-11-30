@@ -205,7 +205,7 @@ const state = {
   lastStep: -1,
   sampleId: -1,
   logs: [],
-  chart: { log: false, smooth: true },
+  chart: { log: false, smooth: true, exact: true },
   chartDirty: true,
   chartGeom: null,
   chartHover: null,
@@ -239,6 +239,7 @@ const state = {
     colorMode: localStorage.getItem("topolab-color-mode-v2") || "b1",
     tdaView: "barcode", errorMode: "errors", errorFilter: null,
     requestId: 0, requestKey: null, lastKey: null, controller: null,
+    cycle: { active: false, timer: null, interval: 2200 },
     pcaScreen: [], probeScreen: [], lastMechanismStep: null,
     pca3dDirty: true, saliencyDirty: true,
   },
@@ -1032,6 +1033,7 @@ const TAB_NAMES = ["start", "data", "model", "train", "test", "analysis", "model
 
 function activateTab(name) {
   if (!TAB_NAMES.includes(name)) return;
+  if (name !== "analysis" && state.analysis.cycle.active) setAnalysisCycle(false);
   state.activeTab = name;
   $$(".tab-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === name));
   $$(".tab-panel").forEach((panel) => panel.classList.toggle("active", panel.id === `tab-${name}`));
@@ -1575,6 +1577,62 @@ async function refreshAnalysis(force = false) {
       setAnalysisBusy(false);
     }
   }
+}
+
+function updateAnalysisCycleLabel() {
+  const btn = $("#analysis-cycle");
+  if (!btn) return;
+  const analysis = state.analysis;
+  const count = state.snapshot?.dataset?.length || 0;
+  const active = !!analysis.cycle.active;
+  btn.classList.toggle("active", active);
+  btn.textContent = active ? `⏸ ${analysis.sample + 1}/${count}` : "▶ Auto";
+  btn.title = active
+    ? `Auto-Durchlauf · Beispiel ${analysis.sample + 1} von ${count} · Klick stoppt`
+    : "Beispiele automatisch durchgehen";
+}
+
+function setAnalysisCycle(active) {
+  const analysis = state.analysis;
+  if (analysis.cycle.timer) {
+    clearTimeout(analysis.cycle.timer);
+    analysis.cycle.timer = null;
+  }
+  analysis.cycle.active = !!active;
+  if (!active) {
+    updateAnalysisCycleLabel();
+    return;
+  }
+  const count = state.snapshot?.dataset?.length || 0;
+  if (count < 2) {
+    analysis.cycle.active = false;
+    setAnalysisStatus("Auto braucht mindestens 2 Beispiele im Buffer", true);
+    updateAnalysisCycleLabel();
+    return;
+  }
+  const tick = () => {
+    if (!analysis.cycle.active) return;
+    const total = state.snapshot?.dataset?.length || 0;
+    if (state.activeTab !== "analysis" || total < 2) {
+      setAnalysisCycle(false);
+      return;
+    }
+    if (analysis.loading) {
+      analysis.cycle.timer = window.setTimeout(tick, 300);
+      return;
+    }
+    analysis.sample = (analysis.sample + 1) % total;
+    const select = $("#analysis-sample");
+    if (select) {
+      if (select.options.length !== total) populateAnalysisSamples();
+      select.value = String(analysis.sample);
+    }
+    updateAnalysisCycleLabel();
+    refreshAnalysis(true);
+    analysis.cycle.timer = window.setTimeout(tick, analysis.cycle.interval);
+  };
+  updateAnalysisCycleLabel();
+  analysis.cycle.timer = window.setTimeout(tick, analysis.cycle.interval);
 }
 
 function analysisLayerOptions() {
@@ -3240,9 +3298,11 @@ function bindAnalysisControls() {
     refreshAnalysis(true);
   });
   $("#analysis-sample").addEventListener("change", () => {
+    if (state.analysis.cycle.active) setAnalysisCycle(false);
     state.analysis.sample = toInt($("#analysis-sample").value, 0);
     refreshAnalysis(true);
   });
+  $("#analysis-cycle")?.addEventListener("click", () => setAnalysisCycle(!state.analysis.cycle.active));
   $("#analysis-maxdim").addEventListener("change", () => {
     state.analysis.maxdim = toInt($("#analysis-maxdim").value, 1);
     refreshAnalysis(true);
@@ -4007,6 +4067,12 @@ function bindControls() {
     $("#chart-smooth").classList.toggle("active", state.chart.smooth);
     state.chartDirty = true;
   });
+  $("#chart-exact")?.addEventListener("click", () => {
+    state.chart.exact = !state.chart.exact;
+    $("#chart-exact").classList.toggle("active", state.chart.exact);
+    $(".lg.exact")?.classList.toggle("hidden", !state.chart.exact);
+    state.chartDirty = true;
+  });
 
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") $("#toast")?.classList.remove("show");
@@ -4175,6 +4241,7 @@ function applySnapshot(snapshot, opts = {}) {
       if (snapshot.running && !snapshot.starting) scheduleMechanismRefresh(false);
       if (state.analysis.subtab === "model") refreshModelSummary(false);
     } else {
+      if (state.analysis.cycle.active) setAnalysisCycle(false);
       state.analysis.data = null;
       state.analysis.catalog = null;
       setAnalysisStatus("Trainingsbuffer leer");
@@ -4874,6 +4941,7 @@ function drawChart() {
 
   const train = [];
   const val = [];
+  const exact = [];
   let ema = null;
   for (const entry of hist) {
     const step = entry[0];
@@ -4884,6 +4952,8 @@ function drawChart() {
     }
     train.push([step, Math.max(state.chart.smooth ? ema : tr, 1e-9)]);
     if (va != null && Number.isFinite(va)) val.push([step, Math.max(va, 1e-9)]);
+    const ex = entry[4] == null ? null : Number(entry[4]);
+    if (ex != null && Number.isFinite(ex)) exact.push([step, clamp(ex, 0, 1)]);
   }
 
   const all = train.map((d) => d[1]).concat(val.map((d) => d[1]));
@@ -4909,8 +4979,9 @@ function drawChart() {
   const xMax = Math.max(...steps);
   const xSpan = Math.max(1, xMax - xMin);
 
+  const showExact = state.chart.exact && exact.length > 0;
   const padL = 38;
-  const padR = 7;
+  const padR = showExact ? 34 : 7;
   const padT = 8;
   const padB = 18;
   const plotW = Math.max(1, w - padL - padR);
@@ -4920,7 +4991,8 @@ function drawChart() {
     const t = ((log ? Math.log10(v) : v) - lo) / Math.max(1e-9, hi - lo);
     return padT + (1 - t) * plotH;
   };
-  state.chartGeom = { px, py, xMin, xMax, padL, padR, plotW, w, h, padB };
+  const pyExact = (v) => padT + (1 - v) * plotH;
+  state.chartGeom = { px, py, pyExact, xMin, xMax, padL, padR, plotW, w, h, padB };
 
   ctx.save();
   ctx.strokeStyle = "rgba(148,163,184,0.10)";
@@ -4936,6 +5008,13 @@ function drawChart() {
     ctx.stroke();
     const value = log ? 10 ** (hi - t * (hi - lo)) : hi - t * (hi - lo);
     ctx.fillText(niceTick(value), 2, y + 3);
+    if (showExact) {
+      ctx.textAlign = "right";
+      ctx.fillStyle = "rgba(163,230,53,0.75)";
+      ctx.fillText(`${Math.round((1 - t) * 100)}%`, w - 4, y + 3);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(148,163,184,0.62)";
+    }
   }
   for (let i = 0; i <= 2; i++) {
     const t = i / 2;
@@ -5017,6 +5096,25 @@ function drawChart() {
     });
   }
 
+  if (showExact) {
+    const trimExact = exact.length > 2400 ? Math.ceil(exact.length / 2400) : 1;
+    const exactPts = exact.filter((_, i) => i % trimExact === 0 || i === exact.length - 1);
+    ctx.beginPath();
+    exactPts.forEach(([step, v], i) => {
+      const x = px(step);
+      const y = pyExact(v);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "rgba(163,230,53,0.28)";
+    ctx.lineWidth = 4;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.strokeStyle = "#a3e635";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+
   const last = trainPts[trainPts.length - 1];
   if (last) {
     ctx.beginPath();
@@ -5041,6 +5139,10 @@ function drawChart() {
       if (entry[2] != null) {
         ctx.beginPath(); ctx.arc(hx, py(Math.max(entry[2], 1e-9)), 3.0, 0, Math.PI * 2);
         ctx.fillStyle = "#f472b6"; ctx.shadowColor = "rgba(244,114,182,0.8)"; ctx.shadowBlur = 8; ctx.fill(); ctx.shadowBlur = 0;
+      }
+      if (showExact && entry[4] != null && Number.isFinite(Number(entry[4]))) {
+        ctx.beginPath(); ctx.arc(hx, pyExact(clamp(Number(entry[4]), 0, 1)), 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = "#a3e635"; ctx.shadowColor = "rgba(163,230,53,0.8)"; ctx.shadowBlur = 8; ctx.fill(); ctx.shadowBlur = 0;
       }
     }
   }

@@ -163,6 +163,7 @@
             <div class="chart-tools">
               <button id="chart-log" class="mini-toggle" type="button">log</button>
               <button id="chart-smooth" class="mini-toggle active" type="button">glatt</button>
+              <button id="chart-exact" class="mini-toggle active" type="button">exakt %</button>
             </div>
           </div>
           <div class="chart-wrap">
@@ -173,6 +174,7 @@
           <div class="chart-legend">
             <span class="lg train"><i></i>Train</span>
             <span class="lg val"><i></i>Validation</span>
+            <span class="lg exact"><i></i>Exact Match (rechts)</span>
             <span class="lg best" id="best-val">best –</span>
           </div>
         </section>
@@ -451,7 +453,7 @@
     <div class="lab-page analysis-page">
       <div class="lab-title">
         <div><div class="eyebrow">REPRÄSENTATIONS-LABOR</div><h1>Wie das Netz den Raum faltet</h1></div>
-        <div class="lab-actions"><span id="analysis-phase" class="chip-soft" data-help="Phase des Trainings: Frühphase, Formt sich oder Gelöst. Sie basiert auf dem Anteil exakter Buffer-Vorhersagen.">Phase –</span><button id="analysis-help" class="mini-toggle" type="button" data-help="Öffnet das Glossar mit kurzen Erklärungen zu Probes, PCA, TDA, Saliency, Farben und Tastatur.">?</button><span id="analysis-status" class="chip-soft" data-help="Zeigt Schritt, Backend, aktuellen Layer und Rechenzeit der Sonde. 'cache' bedeutet, dass das Ergebnis unverändert wiederverwendet wurde.">nicht geladen</span><button id="analysis-refresh" class="btn btn-ghost" type="button" data-help="Berechnet die Sonde neu. Bei pausiertem Training werden Mechanik und Circuit im Tiefenmodus gemessen.">Aktualisieren</button></div>
+        <div class="lab-actions"><span id="analysis-phase" class="chip-soft" data-help="Phase des Trainings: Frühphase, Formt sich oder Gelöst. Sie basiert auf dem Anteil exakter Buffer-Vorhersagen.">Phase –</span><button id="analysis-help" class="mini-toggle" type="button" data-help="Öffnet das Glossar mit kurzen Erklärungen zu Probes, PCA, TDA, Saliency, Farben und Tastatur.">?</button><span id="analysis-status" class="chip-soft" data-help="Zeigt Schritt, Backend, aktuellen Layer und Rechenzeit der Sonde. 'cache' bedeutet, dass das Ergebnis unverändert wiederverwendet wurde.">nicht geladen</span><button id="analysis-cycle" class="mini-toggle" type="button" data-help="Geht die Beispiele des Trainingsbuffers automatisch durch. Klick startet oder stoppt den Durchlauf.">▶ Auto</button><button id="analysis-refresh" class="btn btn-ghost" type="button" data-help="Berechnet die Sonde neu. Bei pausiertem Training werden Mechanik und Circuit im Tiefenmodus gemessen.">Aktualisieren</button></div>
       </div>
 
       <nav class="analysis-subnav analysis-tabs" id="analysis-subnav" role="tablist" aria-label="Analyse-Untertabs">
