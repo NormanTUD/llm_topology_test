@@ -360,6 +360,25 @@ class ModelTests(unittest.TestCase):
 
 
 class TrainerSmokeTest(unittest.TestCase):
+    def test_generate_samples_for_torus_mix(self):
+        session = TrainingSession()
+        betti_values = set()
+        for count in range(1, 6):
+            cfg = DataConfig(
+                composition=[ShapeRow(type="torus", count_min=count, count_max=count)],
+                n_points=128,
+                seed=count,
+            )
+            result = session.generate_samples(cfg, count=1, seed=100 + count, augment=True)
+            self.assertEqual(result["count"], 1)
+            sample = result["samples"][0]
+            self.assertEqual(sample["instances"], count)
+            self.assertEqual(sample["betti"], [count, 2 * count, count])
+            self.assertGreaterEqual(len(sample["points"]) // 3, 32)
+            betti_values.add(tuple(sample["betti"]))
+        self.assertEqual(len(betti_values), 5)
+        session.shutdown()
+
     def test_session_runs_and_emits(self):
         cfg = DataConfig(
             composition=[ShapeRow(type="torus", count_min=1, count_max=1)],

@@ -222,6 +222,7 @@ const state = {
   batchViewportKey: "",
   lastBatchViewportCheck: 0,
   heatmap: { size: 0, cells: [], uidCell: new Map(), cellUid: [], items: [], seen: new Set(), newUntil: new Map(), initialized: false },
+  torusMix: { samples: [], seed: 24680, request: 0 },
   startupFromServer: false,
   startupFinal: true,
   startupVisible: false,
@@ -841,20 +842,19 @@ function buildStartPresets() {
   }).join("");
 }
 
-async function applyPreset(id, options = {}) {
-  const preset = PRESETS.find((entry) => entry.id === id);
-  if (!preset || !state.config) return;
+async function applyDataset(label, data, options = {}, presetId = null) {
+  if (!state.config) return;
   const cfg = JSON.parse(JSON.stringify(state.config));
-  cfg.data = { ...cfg.data, ...preset.data };
+  cfg.data = { ...cfg.data, ...data };
   state.config = cfg;
-  state.activePreset = id;
+  state.activePreset = presetId;
   hydrateForm();
   buildPresets();
   try {
     await saveConfig(cfg);
     if (options.reset) {
       const began = performance.now();
-      beginStartup("model", `Datenset „${preset.label}“ wird vorbereitet …`);
+      beginStartup("model", `Datenset „${label}“ wird vorbereitet …`);
       const reset = await api("/api/session/reset", {});
       state.history = [];
       state.lastStep = -1;
@@ -865,10 +865,93 @@ async function applyPreset(id, options = {}) {
       finishStartup(began);
     }
     if (options.goTraining) activateTab("train");
-    toast(`Datenset „${preset.label}“ geladen – Training starten`);
+    toast(`Datenset „${label}“ geladen – Training starten`);
   } catch (err) {
     toast(err.message || "Preset konnte nicht geladen werden", true);
     hideStartup();
+  }
+}
+
+async function applyPreset(id, options = {}) {
+  const preset = PRESETS.find((entry) => entry.id === id);
+  if (!preset) return;
+  await applyDataset(preset.label, preset.data, options, id);
+}
+
+const TORUS_MIX_MAX = 5;
+
+function torusMixInputs() {
+  return {
+    max: clamp(toInt($("#torus-max")?.value, TORUS_MIX_MAX), 1, TORUS_MIX_MAX),
+    points: clamp(toInt($("#torus-points")?.value, 160), 64, 1024),
+  };
+}
+
+function torusMixData(countMin, countMax, points) {
+  return {
+    ...state.config.data,
+    n_points: points,
+    auto_mix: false,
+    composition: [presetRow("torus", countMin, countMax)],
+    noise: 0,
+    deform: 0,
+    stretch: 0,
+    rotate_jitter: 1,
+    scale_jitter: 0.15,
+  };
+}
+
+function renderTorusGallery() {
+  const gallery = $("#torus-gallery");
+  if (!gallery) return;
+  const samples = state.torusMix.samples;
+  if (!samples.length) {
+    gallery.innerHTML = `<div class="torus-card empty">Keine Proben erzeugt.</div>`;
+    return;
+  }
+  gallery.innerHTML = samples.map((sample, idx) => {
+    const count = idx + 1;
+    const betti = sample.betti || [];
+    const points = fmtInt(sample.source_points || sample.points?.length / 3 || 0);
+    return `<button class="torus-card" type="button" data-count="${count}" title="Komposition: ${count} × Torus · Betti-Zahlen automatisch aus der Komposition berechnet">
+      <canvas data-index="${idx}"></canvas>
+      <div class="torus-card-head"><b>${count}× T²</b><span>${betti.join(" / ")}</span></div>
+      <div class="torus-card-betti">b = [${betti.join(", ")}] · ${points} Punkte</div>
+      <small>Klick lädt ${count === 1 ? "1 Torus" : `${count} Tori`} ins Training</small>
+    </button>`;
+  }).join("");
+  $$(".torus-card canvas", gallery).forEach((canvas) => {
+    const sample = samples[toInt(canvas.dataset.index, -1)];
+    if (sample) drawMiniSample(canvas, sample);
+  });
+}
+
+async function refreshTorusMix() {
+  const gallery = $("#torus-gallery");
+  const status = $("#torus-mix-status");
+  const load = $("#torus-load-mix");
+  if (!gallery || !state.config) return;
+  const { max, points } = torusMixInputs();
+  if (load) load.textContent = `Mix 1–${max} als Datenset laden →`;
+  const token = ++state.torusMix.request;
+  state.torusMix.samples = [];
+  gallery.innerHTML = `<div class="torus-card empty">Punktwolken werden erzeugt …</div>`;
+  if (status) status.textContent = "erzeugt …";
+  try {
+    const batches = await Promise.all(Array.from({ length: max }, (_, idx) => api("/api/samples/generate", {
+      data: torusMixData(idx + 1, idx + 1, points),
+      count: 1,
+      seed: state.torusMix.seed + idx * 101,
+      augment: true,
+    })));
+    if (token !== state.torusMix.request) return;
+    state.torusMix.samples = batches.flatMap((batch) => Array.isArray(batch.samples) ? batch.samples : []);
+    renderTorusGallery();
+    if (status) status.textContent = `${max} Proben · ${points} Punkte`;
+  } catch (err) {
+    if (token !== state.torusMix.request) return;
+    gallery.innerHTML = `<div class="torus-card empty">${esc(err.message || "Erzeugung fehlgeschlagen")}</div>`;
+    if (status) status.textContent = "Fehler";
   }
 }
 
@@ -3826,6 +3909,25 @@ function bindControls() {
     const card = ev.target.closest(".start-card");
     if (card) applyPreset(card.dataset.id, { goTraining: true, reset: true });
   });
+  $("#torus-gallery")?.addEventListener("click", (ev) => {
+    const card = ev.target.closest(".torus-card");
+    if (!card || card.classList.contains("empty")) return;
+    const count = toInt(card.dataset.count, 1);
+    const { points } = torusMixInputs();
+    applyDataset(`Torus-Mix ${count}× T²`, torusMixData(count, count, points), { goTraining: true, reset: true });
+  });
+  $("#torus-load-mix")?.addEventListener("click", () => {
+    const { max, points } = torusMixInputs();
+    applyDataset(`Torus-Mix 1–${max}`, torusMixData(1, max, points), { goTraining: true, reset: true });
+  });
+  $("#torus-regenerate")?.addEventListener("click", () => {
+    state.torusMix.seed = (state.torusMix.seed + 7919) & 0x7fffffff;
+    refreshTorusMix();
+  });
+  ["torus-max", "torus-points"].forEach((id) => {
+    $(`#${id}`)?.addEventListener("change", refreshTorusMix);
+  });
+  window.addEventListener("resize", debounce(renderTorusGallery, 150));
   $("#start-open-data")?.addEventListener("click", () => activateTab("data"));
   $("#batch-grid").addEventListener("click", (ev) => {
     const card = ev.target.closest(".batch-card");
@@ -5464,6 +5566,7 @@ async function init() {
     renderMiniLoss();
     applySnapshot(data.snapshot, { initial: true });
     renderSampleLog();
+    refreshTorusMix();
   } catch (err) {
     toast(`Server nicht erreichbar: ${err.message}`, true, 6000);
   }

@@ -25,6 +25,13 @@ class TestRequest(BaseModel):
     augment: bool = True
 
 
+class SampleRequest(BaseModel):
+    data: DataConfig
+    count: int = 5
+    seed: int = 12345
+    augment: bool = True
+
+
 class Hub:
     def __init__(self) -> None:
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -134,6 +141,20 @@ def reset() -> dict:
 @app.post("/api/preview")
 def preview() -> dict:
     return session.preview()
+
+
+@app.post("/api/samples/generate")
+async def generate_samples(request: SampleRequest) -> dict:
+    try:
+        return await run_in_threadpool(
+            session.generate_samples,
+            request.data,
+            request.count,
+            request.seed,
+            request.augment,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/model/summary")

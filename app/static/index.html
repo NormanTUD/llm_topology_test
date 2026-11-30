@@ -253,6 +253,20 @@
           <span class="start-label">S¹ · S² · T² · Tⁿ</span>
         </div>
       </div>
+      <div class="start-section-head"><span>TORUS-MIX · T² × 1–5</span><span class="micro">Betti automatisch aus der Komposition · Punkte dynamisch erzeugt</span></div>
+      <section class="torus-mix-panel" aria-label="Torus-Mix Generator">
+        <div class="torus-mix-controls">
+          <label class="field"><span>Max Tori</span><input id="torus-max" type="number" min="1" max="5" step="1" value="5" /></label>
+          <label class="field"><span>Punkte</span><input id="torus-points" type="number" min="64" max="1024" step="32" value="160" /></label>
+          <button id="torus-regenerate" class="btn btn-ghost" type="button">Neu erzeugen</button>
+          <span id="torus-mix-status" class="chip-soft">–</span>
+        </div>
+        <div id="torus-gallery" class="torus-gallery"></div>
+        <div class="torus-mix-foot">
+          <span class="micro">Jede Karte ist eine eigene Punktwolke. Klick lädt die Komposition ins Training.</span>
+          <button id="torus-load-mix" class="btn btn-ghost" type="button">Mix 1–5 als Datenset laden →</button>
+        </div>
+      </section>
       <div class="start-section-head"><span>INTERESSANTE DATENSETS</span><span class="micro">1 Klick · laden · direkt zum Training-Tab</span></div>
       <div id="start-presets" class="start-presets"></div>
     </div>

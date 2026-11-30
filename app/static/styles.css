@@ -1139,7 +1139,25 @@ textarea:focus { border-color: rgba(34, 211, 238, 0.5); box-shadow: 0 0 0 3px rg
 .start-card p { margin: 0 0 9px; font-size: 9.5px; line-height: 1.5; color: var(--muted); }
 .start-card-meta { font-family: var(--mono); font-size: 8px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .start-card-go { display: inline-block; margin-top: 8px; font-family: var(--mono); font-size: 8px; color: var(--cyan-soft); }
-@media (max-width: 900px) { .start-hero { grid-template-columns: 1fr; } .start-visual { height: 220px; } .start-page { padding: 18px 12px 30px; } }
+.torus-mix-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line-soft); border-radius: 16px; background: linear-gradient(150deg, rgba(34,211,238,.035), rgba(2,6,14,.4)); }
+.torus-mix-controls, .torus-mix-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.torus-mix-controls .field { min-width: 96px; }
+.torus-mix-controls input[type="number"] { width: 76px; }
+.torus-mix-controls .chip-soft { margin-left: auto; }
+.torus-mix-foot { justify-content: space-between; }
+.torus-mix-foot .micro { max-width: 520px; line-height: 1.5; }
+.torus-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 9px; }
+.torus-card { display: flex; flex-direction: column; gap: 5px; padding: 8px; border: 1px solid var(--line-soft); border-radius: 12px; background: rgba(2,6,14,.36); color: var(--text); text-align: left; transition: all .16s ease; }
+.torus-card:hover { transform: translateY(-2px); border-color: rgba(34,211,238,.4); background: rgba(34,211,238,.05); }
+.torus-card canvas { display: block; width: 100%; height: 118px; border-radius: 8px; background: radial-gradient(circle at 50% 45%, rgba(14,116,144,.12), rgba(1,4,9,.55)); }
+.torus-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.torus-card-head b { font-size: 11px; font-weight: 600; }
+.torus-card-head span { font-family: var(--mono); font-size: 7px; color: var(--dim); }
+.torus-card-betti { font-family: var(--mono); font-size: 9px; color: var(--pink); }
+.torus-card small { font-family: var(--mono); font-size: 7px; color: var(--dim); }
+.torus-card.empty { align-items: center; justify-content: center; min-height: 168px; text-align: center; color: var(--dim); font-size: 9px; cursor: default; }
+.torus-card.empty:hover { transform: none; border-color: var(--line-soft); background: rgba(2,6,14,.36); }
+@media (max-width: 900px) { .start-hero { grid-template-columns: 1fr; } .start-visual { height: 220px; } .start-page { padding: 18px 12px 30px; } .torus-mix-controls .chip-soft { margin-left: 0; } }
 .mechanism-journey-head { display: flex; justify-content: space-between; gap: 10px; font-size: 7.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
 .mechanism-journey-head span:last-child { letter-spacing: 0; text-transform: none; font-size: 8.5px; color: var(--muted); }
 .mechanism-journey { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px; scrollbar-width: thin; }

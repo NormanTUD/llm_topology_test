@@ -241,6 +241,28 @@ class TrainingSession:
         self._emit(payload)
         return payload
 
+    def generate_samples(
+        self,
+        data: DataConfig,
+        count: int = 5,
+        seed: int = 12345,
+        augment: bool = True,
+    ) -> dict[str, Any]:
+        count = int(np.clip(count, 1, 32))
+        rng = np.random.default_rng(int(seed) & 0x7FFFFFFF)
+        samples: list[dict[str, Any]] = []
+        for idx in range(count):
+            try:
+                sample = generate_sample(data, rng, augment=augment)
+            except Exception as exc:
+                raise ValueError(
+                    f"Beispiel {idx + 1}/{count} konnte nicht erzeugt werden: {exc}"
+                ) from exc
+            public = self._public_sample(sample, None, f"gen:{idx}", max_points=128)
+            if public is not None:
+                samples.append(public)
+        return {"samples": samples, "count": len(samples)}
+
     def apply_config(self, cfg: AppConfig) -> dict[str, Any]:
         with self._lock:
             old = self.config
