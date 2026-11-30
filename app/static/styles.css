@@ -973,7 +973,7 @@ textarea:focus { border-color: rgba(34, 211, 238, 0.5); box-shadow: 0 0 0 3px rg
 
 .train-layout { grid-template-columns: minmax(0, 1fr) 420px; align-items: start; }
 .train-layout .stage, .train-layout .analytics { height: auto; max-height: none; min-height: 0; }
-.train-layout .stage .viewport-wrap { height: 620px; flex: none; }
+.train-layout .stage .viewport-wrap { height: 620px; flex: 1 1 auto; }
 .train-layout .analytics { overflow: visible; }
 .train-layout .analytics-scroll { overflow: visible; max-height: none; padding-bottom: 18px; }
 .train-layout .batch-panel { height: auto; max-height: none; }
